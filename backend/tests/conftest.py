@@ -38,8 +38,15 @@ def _test_database():
 @pytest.fixture(autouse=True)
 def _clean():
     with db.engine.begin() as conn:
-        conn.execute(text("TRUNCATE machines, threat_matches, threat_cve_ranges RESTART IDENTITY CASCADE"))
+        conn.execute(text("TRUNCATE machines, threat_matches, threat_cve_ranges, threat_product_aliases, enrollments RESTART IDENTITY CASCADE"))
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_real_ai(monkeypatch):
+    """Whatever .env says, tests never talk to a real language model; tests that need one switch it on themselves."""
+    monkeypatch.setattr(settings, "ai_resolver_url", "")
+    monkeypatch.setattr(settings, "ai_resolver_model", "")
 
 
 @pytest.fixture

@@ -9,8 +9,10 @@ import ComputerIcon from '@mui/icons-material/ComputerOutlined'
 import AppsIcon from '@mui/icons-material/AppsOutlined'
 import LanIcon from '@mui/icons-material/LanOutlined'
 import SecurityIcon from '@mui/icons-material/SecurityOutlined'
+import ShieldIcon from '@mui/icons-material/AssignmentTurnedInOutlined'
 import HistoryIcon from '@mui/icons-material/HistoryOutlined'
 import UploadIcon from '@mui/icons-material/UploadFileOutlined'
+import AddMachineIcon from '@mui/icons-material/AddToQueueOutlined'
 import DarkIcon from '@mui/icons-material/DarkModeOutlined'
 import LightIcon from '@mui/icons-material/LightModeOutlined'
 import MenuIcon from '@mui/icons-material/Menu'
@@ -22,6 +24,8 @@ import Ports from './pages/Ports'
 import Vulnerabilities from './pages/Vulnerabilities'
 import Snapshots from './pages/Snapshots'
 import Upload from './pages/Upload'
+import Enroll from './pages/Enroll'
+import Remediation from './pages/Remediation'
 
 const DRAWER_WIDTH = 220
 
@@ -31,8 +35,10 @@ const NAV: { to: string; label: string; icon: ReactNode }[] = [
   { to: '/software', label: 'Software', icon: <AppsIcon /> },
   { to: '/ports', label: 'Ports', icon: <LanIcon /> },
   { to: '/vulnerabilities', label: 'Vulnerabilities', icon: <SecurityIcon /> },
+  { to: '/remediation', label: 'Remediation', icon: <ShieldIcon /> },
   { to: '/snapshots', label: 'Snapshots', icon: <HistoryIcon /> },
   { to: '/upload', label: 'Upload Excel', icon: <UploadIcon /> },
+  { to: '/enroll', label: 'Add machine', icon: <AddMachineIcon /> },
 ]
 
 export default function App({ mode, onToggleMode }: { mode: 'light' | 'dark'; onToggleMode: () => void }) {
@@ -94,8 +100,10 @@ export default function App({ mode, onToggleMode }: { mode: 'light' | 'dark'; on
           <Route path="/software" element={<Software />} />
           <Route path="/ports" element={<Ports />} />
           <Route path="/vulnerabilities" element={<Vulnerabilities />} />
+          <Route path="/remediation" element={<Remediation />} />
           <Route path="/snapshots" element={<Snapshots />} />
           <Route path="/upload" element={<Upload />} />
+          <Route path="/enroll" element={<Enroll />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Box>

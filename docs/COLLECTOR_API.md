@@ -255,31 +255,22 @@ curl -X POST "http://localhost:8080/api/v1/inventory" \
 You can also send test requests from the browser at `{ServerUrl}/api/docs` (Swagger UI → `POST /api/v1/inventory`
 → "Try it out").
 
-## 8. Changes for the Inventory Agent
+## 8. The Inventory Agent (Windows) and HTTP mode
 
-The Inventory Agent (C++ Windows service) currently writes each cycle directly into its own PostgreSQL database. To
-send to this server, only its **upload step** changes. The collectors (services, processes, ports, installed
-software) stay as they are, and the JSON keys match its current table and column names.
+The C++ agent has two upload modes, chosen by `config.ini`:
 
-1. **Upload:** replace the libpq SQL upload with a WinHTTP `POST` of the JSON body above.
-2. **Buffering:** keep the retry and backoff. On final failure, save the **JSON body** to
-   `buffer\<UTC timestamp>.json` (instead of `.sql`) and replay oldest first, unchanged (same `collected_at`).
-   Apply the table in section 5: drop or quarantine on `422`, keep buffering on `401`.
-3. **`config.ini`:** replace `ConnectionString` with:
-   ```ini
-   # Where to send inventory. Same computer: http://localhost:8080   Hosted: https://<server-domain>
-   ServerUrl=http://localhost:8080
-   # Shared key from the server admin. Leave empty if the server has none.
-   ApiKey=
-   IntervalMinutes=5
-   ```
-   Read both in the config loader, next to `IntervalMinutes`. Since `config.ini` holds the key, keep its file
-   permissions restricted.
-4. **Remove** the libpq DLLs and the database password from `config.ini`; they're no longer needed.
-5. **Optional:** send `installed_software` only once an hour (section 6).
+| `config.ini` | Mode |
+|---|---|
+| `ServerUrl=http://host:8080` (and `ApiKey=` if the server has one) | **HTTP** (recommended). Each cycle is one WinHTTP `POST` of the JSON body in section 4. No database and no database password on the machine. `ConnectionString` is ignored. |
+| only `ConnectionString=...` | **PostgreSQL** (legacy). The agent writes to its own database, which the server polls (`agent_poller`). |
 
-Until this change is made, the server can import what the agent already wrote to its database with
-`tools/import_from_agent_db.py` (see the README).
+HTTP mode follows section 5: a body the server will never accept (`400`, `413`, `422`) is dropped and logged; everything
+else (network error, `401`/`403` wrong key, `404`, `429`, `5xx`) keeps the snapshot in `buffer\<UTC timestamp>.json`,
+replayed oldest first with its original `collected_at`. At most the newest 50 buffered snapshots are kept. A cycle sends
+`installed_software` unless `CollectInstalledSoftware=false` (the section is then left out and the server keeps the old one).
+Enrollment (`ENROLL_AGENT_MODE=http`) writes `ServerUrl` and `ApiKey` into each package's `config.ini`.
+
+The Linux/macOS collector (`inventory_agent.py`, enrollment package) sends the same body and follows the same rules.
 
 ## 9. Testing
 

@@ -208,7 +208,8 @@ if (-not $SkipAgent) {
     Step "Inventory Agent"
     $agentDir = Join-Path $root 'agent'
     $exe = Join-Path $agentDir 'out\InventoryAgent.exe'
-    $srcTime = (Get-Item (Join-Path $agentDir 'main.cpp')).LastWriteTime
+    # newest of the agent's sources (core\ and platform\win\); a newer one means the exe is stale
+    $srcTime = (Get-ChildItem (Join-Path $agentDir 'core'), (Join-Path $agentDir 'platform\win') -Include *.cpp,*.h -Recurse | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     $hasMsvc = (Test-Path $vswhere) -and [bool](& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
     if ($hasMsvc -and (-not (Test-Path $exe) -or (Get-Item $exe).LastWriteTime -lt $srcTime)) {

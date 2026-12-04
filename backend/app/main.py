@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from app import db
 from app.config import settings
-from app.routers import ingest, read, threat, upload
+from app.routers import enroll, ingest, read, remediation, threat, upload
 from app.services import agent_poller, threat_intel
 from app.services.retention import retention_loop
 
@@ -53,6 +53,8 @@ app.include_router(ingest.router)
 app.include_router(upload.router)
 app.include_router(read.router)
 app.include_router(threat.router)
+app.include_router(remediation.router)
+app.include_router(enroll.router)
 
 
 @app.get("/api/health", tags=["system"])

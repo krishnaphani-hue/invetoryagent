@@ -1,6 +1,6 @@
 # Asset Inventory Server: Design
 
-Status: proof of concept · Last updated: 2026-11-25
+Status: proof of concept · Last updated: 2026-12-02
 
 Related: [README.md](../README.md) (setup and running) · [COLLECTOR_API.md](COLLECTOR_API.md) (agent API)
 
@@ -51,10 +51,14 @@ flowchart LR
         RT["Retention task<br/>(daily cleanup)"]
         AP["Agent DB poller<br/>(every 30 min, optional)"] --> I
         TI["Threat-intel matcher<br/>(hourly, optional)"]
+        TR["Triage: fix these first<br/>(optional AI ranking)"]
     end
     ADB[("Agent's own DB<br/>inventory")] -. "read" .-> AP
     ATI["Advanced-Threat-Intelligence<br/>(separate app)"] -. "GET /api/cves" .-> TI
     NVD["NIST NVD API"] -. "affected version ranges" .-> TI
+    LLM["AI model, optional<br/>(local Ollama)"] -. "picks a product" .-> TI
+    LLM -. "orders groups" .-> TR
+    TR --> DB
     I --> DB[("PostgreSQL")]
     Q --> DB
     RT --> DB
@@ -70,6 +74,7 @@ flowchart LR
 | Database | PostgreSQL 16+ | Storage. JSONB holds flexible fields. |
 | Excel parsing | openpyxl | Reads `.xlsx` uploads |
 | Threat intelligence | httpx; ATI (separate Python app) and the NVD API | Optional. CVE candidates and risk data from ATI, exact affected versions from NVD (section 5.4) |
+| AI (optional) | Any OpenAI-compatible chat API; tested with a local Ollama running Qwen2.5 7B | Picks a product from a list of real candidates and orders the "fix these first" groups. Never decides a status (section 5.5) |
 | Dashboard | React 19, TypeScript, MUI 9, MUI X DataGrid, TanStack Query, React Router, Vite | Web UI |
 
 **One process, one port.** In production the React app is built into static files, and FastAPI serves them next
@@ -220,12 +225,19 @@ Notes:
 **Exposed port:** a listening port whose `local_address` is not a loopback address (`127.*`, `::1`). It can be
 reached from the network, for example `0.0.0.0` or `::`.
 
-**Threat-intelligence tables** (migration `0002`; they hold derived data and can be rebuilt by a scan):
+**Threat-intelligence tables** (migrations `0002` and `0003`; they hold derived data and can be rebuilt by a scan):
 
 | Table | Holds |
 |---|---|
-| `threat_matches` | One row per **application** (name + version) and CVE: status (`vulnerable` / `review` / `ruled_out`), the reason, the matched ATI vendor/product, the matching version range and fixed version, severity, CVSS, EPSS, CISA KEV and exploit flags, a short AI summary. Unique on (name, version, CVE). Not tied to a machine: the API joins it to each machine's *current* software, so every machine with that version gets the finding and a finding disappears the moment the version is no longer installed. |
+| `threat_matches` | One row per **application** (name + version) and CVE: status (`vulnerable` / `review` / `ruled_out`), the reason, the matched ATI vendor/product, the matching version range and fixed version, severity, CVSS, EPSS, CISA KEV and exploit flags, a short AI summary. Unique on (name, version, CVE). Not tied to a machine: the API joins it to each machine's *current* software, so every machine with that version gets the finding and a finding disappears the moment the version is no longer installed. `match_source` is `name` (the application name matched) or `ai` (found only through an AI pick). Also `confidence`, `fix_check` and `ati_score` (see 5.4). `remediations` (one tracked work item per machine + application + CVE: state, priority, SLA due date, assignee, note, fixed/verified times) and `remediation_events` (append-only history) hold the remediation workflow. |
 | `threat_cve_ranges` | Cache of the affected products and version ranges NVD lists for a CVE (JSONB list of `{vendor, product, version, start_incl, start_excl, end_incl, end_excl}`), with the fetch time. An empty list means NVD has not attached product data yet. |
+| `threat_product_aliases` | Cache of the AI name translator, one row per application **name**: the vendor / product the model picked from ATI's candidates (both NULL = "none fits", also cached), the confidence, the model name and when it was asked (re-asked after `AI_RESOLVER_TTL_DAYS`). Safe to empty: the next scan asks again. |
+
+**Enrollment table** (migration `0004`, section 5.6): `enrollments` has one row per request from a new machine: what it
+reported (`facts`, JSONB), the decision (`plan`, JSONB, with notes, warnings and the AI's opinion), the package
+`variant` (NULL when none fits), `status` (`pending`, `approved`, `rejected`, `unsupported`), when it was decided, the
+approved package's `package_sha256` and size, and a download count. It is not linked to `machines`: a machine only
+appears there after its agent has delivered data. It has no `owner_id` yet (needed when login arrives).
 
 ## 5. Data inputs
 
@@ -302,9 +314,99 @@ A scan (`services/threat_intel.py`) runs every `ATI_POLL_MINUTES` (default 60), 
 
 | Status | Meaning |
 |---|---|
-| `vulnerable` | Installed version is inside an affected range and the product name matches well (every word of the name appears in ATI's vendor/product) |
-| `review` | Product matches but it cannot be decided: ranges not fetched yet, version unreadable, NVD has no product data for the CVE, the CVE's NVD product list lacks this application, or only part of the name matched |
+| `vulnerable` | Installed version is inside an affected range that has a version limit, and the product name matches well (every word of the name appears in ATI's vendor/product) |
+| `review` | Product matches but it cannot be decided: ranges not fetched yet, version unreadable, NVD has no product data for the CVE, the CVE's NVD product list lacks this application, only part of the name matched, NVD lists the product as affected in all versions (no version limit), or the match came only from the AI name translator |
 | `ruled_out` | Installed version is outside every affected range. Kept so analysts can see why a CVE was dropped; hidden from the default views. |
+
+The scan as a flow (the model steps run only when the AI settings are on):
+
+```mermaid
+flowchart TD
+    S(["Scan starts: every ATI_POLL_MINUTES or Scan now"]) --> A["List every distinct installed program<br/>name, version, publisher"]
+    A --> T{"AI name translator on?"}
+    T -->|"yes"| C["Build real vendor/product candidates from ATI<br/>that resemble the program name"]
+    C --> M["Model picks one number, or none<br/>cached per name for AI_RESOLVER_TTL_DAYS"]
+    T -->|"no"| Q
+    M --> Q["Ask ATI for CVEs by the name's lead word<br/>and by the picked product"]
+    Q --> F["Keep a CVE only if the vendor agrees<br/>with the publisher or the name"]
+    F --> N["Fetch exact affected version ranges from NVD<br/>riskiest first, NVD_MAX_LOOKUPS per scan, cached"]
+    N --> D["Compare the installed version with each range"]
+    D --> W["Replace the stored findings: one per program, version and CVE"]
+    W --> U(["Vulnerabilities page, Fix these first, ATI tab"])
+```
+
+How one finding gets its status:
+
+```mermaid
+flowchart TD
+    S(["CVE matched to a program"]) --> R{"NVD ranges fetched yet?"}
+    R -->|"no"| REV1["review: checked on a later scan"]
+    R -->|"yes"| P{"NVD lists this product for the CVE?"}
+    P -->|"no"| REV2["review: product not in NVD's list"]
+    P -->|"yes"| V{"Installed version readable?"}
+    V -->|"no"| REV3["review: version unknown"]
+    V -->|"yes"| I{"Inside an affected range?"}
+    I -->|"no"| OUT["ruled_out"]
+    I -->|"yes"| B{"Range has a version limit?"}
+    B -->|"no, all versions"| REV4["review: cannot confirm"]
+    B -->|"yes"| AI{"Found only through an AI pick?"}
+    AI -->|"yes"| REV5["review: marked AI-matched"]
+    AI -->|"no"| NM{"Whole name matches?"}
+    NM -->|"no"| REV6["review: partial name match"]
+    NM -->|"yes"| VULN["vulnerable"]
+```
+
+**AI name translator (optional, `services/product_resolver.py`).** Name matching misses products whose installed name
+differs from the database's (`Java(TM) SE Development Kit 17` = Oracle / JDK). Asking a model to *recall* the right
+name does not work (a 7B model answered `python_software_foundations:python` and `martin_prikryl:winscp`), so the model
+only **picks from a list of real pairs**. With `AI_RESOLVER_URL` + `AI_RESOLVER_MODEL` set, a scan does this for each
+application name not asked about recently (at most `AI_RESOLVER_MAX_PER_SCAN`):
+1. Code builds up to `AI_RESOLVER_MAX_CANDIDATES` real vendor / product pairs from ATI's own data (ATI searched for the
+   name's words; a pair qualifies when its product shares a word with the name or its vendor is the publisher; ranked
+   by word overlap, then CVE count). No candidates = no model call.
+2. An OpenAI-compatible chat model (a local Ollama keeps the data on the network) answers with the candidate **number**
+   or `null`. A number outside the list, a name instead of a number or non-JSON counts as "none".
+3. The pick is cached per application name in `threat_product_aliases` (including "none" and picks below
+   `AI_RESOLVER_MIN_CONFIDENCE`) and asked again after `AI_RESOLVER_TTL_DAYS`, since ATI's CVEs keep growing.
+
+Design rule: **the model proposes, code verifies.** (1) Only the application name, publisher and the public candidate
+names are sent, never host names, versions or paths. (2) A pick counts only for CVEs whose vendor:product is that pair
+(spelling-insensitive; NVD's finer product names inside ATI's combined name count too, e.g. `edge` in `Edge and Internet
+Explorer`). (3) The installed version is still compared with NVD's ranges. (4) A finding found only through a pick
+(`match_source = 'ai'`) is capped at `review`, with the reason saying so, and is marked "AI-matched" in the UI; name
+matches stay as before. (5) A model failure is never cached and never stops a scan.
+
+**Smart triage: what to fix first (`services/triage.py`, `GET /vulnerabilities/triage`).** One Chrome upgrade shows up
+as hundreds of finding rows, so the Vulnerabilities page also shows a "Fix these first" panel. Code groups the findings
+that need action by installed program version and counts machines, CVEs, confirmed vulnerable, unchecked, KEV and
+exploit CVEs and the highest risk. Without the model the groups are ordered by a formula (confirmed vulnerable first,
+then highest risk, machines, CVEs). With the AI settings on, the model gets those facts and returns an order plus up
+to two **reason codes** (`confirmed_vulnerable`, `known_exploited`, `public_exploit`, `many_machines`, `high_risk`,
+`many_cves`, `unverified`) for the top groups; it runs in the background (the first request returns the formula order
+with `ai = working`, later ones the AI order) and is cached by the facts. **The model only reorders and picks codes.**
+Code keeps only known group ids, puts any group the model left out back in formula position, always ranks groups with
+confirmed vulnerable findings above those without, shows a reason code only if it really holds for the group's numbers
+and writes the sentence itself. Free-text reasons were tried first and dropped: the 7B model wrote "has the most KEV"
+about groups with one known-exploited CVE and about one with none. A failed or unreadable answer falls back to the
+formula order and is retried after 10 minutes. At most 25 groups are sent to the model.
+
+**"All versions" is not proof.** If NVD lists a product with no version limit at all (for example `microsoft:edge` for
+CVE-2017-0037, which is the old EdgeHTML Edge, not Chromium Edge 158), the installed version cannot be confirmed as
+affected, so the finding is `review`, never `vulnerable`. A range with a real bound or a listed version wins over an
+unbounded one.
+
+**Guards against false matches** (`effective_version`, `product_coverage`, `_decide` in `threat_intel.py`):
+
+- *Installer versions.* Windows often records the installer's version, not the product's (`.NET Runtime - 8.0.34 (x64)` is
+  stored as `64.136.61665`). If the application's name carries its own dotted version and the recorded version does not
+  agree with it in the first two numbers, the name's version is compared against NVD's ranges. The stored version is not
+  changed, and the finding's reason says the version was taken from the name.
+- *Look-alike products.* A CVE's product must have at least half of its meaningful words in the application's name or
+  publisher, and every number in it (`Microsoft_365`) must appear too. `Asp.net_core`, `Visual Basic for Applications`
+  and `Graphics Device Interface` no longer match a `.NET` or `Visual Studio` package just because they share one word.
+- *Partial name and NVD names other products.* If only part of the name matched and NVD lists products for the CVE that
+  do not include this application, the finding is `ruled_out` (evidence of a look-alike). When NVD has no product data
+  yet, or the match is a full-name or AI match, it stays `review`.
 
 **Why NVD for versions instead of ATI.** ATI reports one vulnerable range per CVE, taken from the first NVD entry
 that has an upper bound. Products with several release branches get wrong answers. Tested against real data:
@@ -319,10 +421,247 @@ capped at 100.
 application's product word (for example port 8080 served by a file under `...\Acrobat DC\...`), and whether any is
 exposed.
 
+**Confidence, fixed-version check and priority.** Every finding carries code-set labels (never model-set):
+`confidence` (`high` = bounded NVD range and fully explained name, or clearly outside every range; `medium` = version fits
+but the product identity is only partly confirmed: partial name, AI-suggested product, distro package; `low` = the version
+could not be checked: NVD data not fetched yet, no version limit, unreadable version) and `fix_check` (`below_fixed`,
+`at_or_above_fixed`, `no_fixed_version`, `unknown`: installed version against the fixed version NVD names). A `vulnerable`
+result whose installed version is not below its fixed version is downgraded to `review`. Debian/Ubuntu-style versions
+(epoch, `-0ubuntu`, `+deb12u`, `~24.04`) can never be `vulnerable` (distros backport fixes): they stay `review`.
+`risk` (shown as "priority", 0-100) = ATI's CVE score (`ati_score`, below) scaled by the machine's `criticality`
+(critical x1.2, high x1.1, medium/not set x1.0, low x0.8, capped at 100); with an older ATI that sends no score the earlier
+formula is the base. A machine's `criticality`, `environment` and `asset_owner` are set by a person
+(`PATCH /machines/{id}/profile`, or the machine page) and shown on every finding.
+
+**ATI score.** ATI publishes `ati_score` (0-100) on `/api/cves` from fixed rules in its `backend/risk_score.py`: CVSS v3 up to
+20 points, EPSS up to 50 (log scale, 0.0001 = 0, 1.0 = 50), exploit availability up to 20 (public PoC 8, Nuclei 6,
+Metasploit 10), in-the-wild/OSINT up to 10; a CISA KEV listing raises the result to at least 85. Validation
+(`Experimental Evaluation .../validate_ati_score.py`) ranks CVEs by the score WITHOUT the KEV flag and measures how well that
+ranking finds KEV CVEs. Rows missing CVSS or EPSS must be excluded (`--complete-only`): KEV rows are often ingested from the
+CISA catalog without NVD data, which otherwise inverts the result. Results on 2026-12-04: live database (34,388 CVEs with both
+scores, 76 KEV) AUC 0.93 for the ATI score vs 0.95 for EPSS alone and 0.79 for CVSS alone; evaluation dataset (142 complete
+CVEs, 8 KEV) AUC 0.98. Read these as small-sample figures: the ATI score does not beat EPSS alone on the live data, and the
+live database has no exploit-flag data (the loader does not run the exploit finder).
+
+**Remediation workflow** (`services/remediation.py`, `routers/remediation.py`, Remediation page). A person starts tracking a
+finding ("Track fix" in its dialog, or `POST /remediations`); that creates one item per machine + application + CVE
+(not per version, so an upgrade verifies the same item). The SLA comes from the finding's priority: CISA KEV 7 days,
+priority >= 85 7, >= 70 14, >= 50 30, >= 30 60, otherwise 90; `overdue` is computed on read for items still being fixed.
+States: `open`, `in_progress`, `fixed` (a person's claim), `verified`, `accepted_risk`, `false_positive`. A person may not
+set `verified`: after every scan, code checks the machine's CURRENT software. An item whose finding is gone becomes
+`verified`; a `fixed` item whose finding is still present in data collected AFTER the claim goes back to `open`; a
+`verified` item whose finding reappears in newer data reopens (a rescan on the same old data changes nothing). Items are never
+deleted, and every change is written to `remediation_events` (actor `user` or `rescan`). `GET /remediations/export.csv`
+produces ticket rows (Summary, Description with reason and fixed version, Priority, Assignee, Due date, Labels, Status,
+Machine, Software, CVE) for Jira / ServiceNow / Excel import; cells that start with `=`, `+`, `-` or `@` are prefixed with a
+quote. There is no login yet, so the actor is not recorded per person. Not built: direct ticket creation in Jira or
+ServiceNow, notifications, escalation of overdue items.
+
+**Nuclei verification (design only, nothing runs).** A later step may confirm exposure by running a CVE's Nuclei template
+against an asset you own. It would be opt-in per machine, limited to addresses on an allow-list the owner sets, run by a
+person from the findings dialog (never by a scan), store only the result (`confirmed` / `not_confirmed` / `error`, time,
+template id) on the finding, and raise `confidence` to `high` only when confirmed. It is not implemented because it sends
+probe traffic to machines and needs an explicit decision on which targets are in scope.
+
 **Failure behaviour.** If ATI is unreachable the scan fails, the error is shown on the page and in `/api/health`, and
 the previous findings are kept. If ATI's search fails for one word, the findings of the applications that use that word
 are kept. If NVD refuses a request (403/429) the scan stops fetching and finishes with what it has. A failed NVD fetch is
 not cached. Concurrent scans are refused (409).
+
+### 5.5 AI in this product
+
+AI is **optional** and **never decides** whether software is vulnerable. It is used in two places, both by one local
+model (tested: Qwen2.5 7B through Ollama, an Apache-2.0 open model; any OpenAI-compatible chat API works), configured by
+the `AI_RESOLVER_*` settings. With the settings empty the product behaves exactly as without AI.
+
+| Stage of the pipeline | Done by | AI role |
+|---|---|---|
+| 1. Collect inventory | Agent (code) | none |
+| 2. Identify the product | Code + model | The model **picks one of ATI's real vendor/product pairs** (section 5.4) |
+| 3. Find candidate CVEs | ATI search (code) | none |
+| 4. Decide the status | Code + NVD | **none, on purpose**: version-range comparison only |
+| 5. Prioritise | Code + model | The model **reorders the groups** and picks reason codes (section 5.4, smart triage) |
+| 6 to 9. Explain, chat, report, alerts | not built | future work (section 12) |
+
+Outside this pipeline, the same model also gives a second opinion on a new machine's OS and CPU when it asks for the
+agent (section 5.6). The code decides there too.
+
+Rules that apply to every AI use: the model only **proposes**; code checks the answer and the verified parts are
+shown (picks must be real candidates, reason codes must hold for the numbers, the sentence is written by code);
+anything found only through the model is capped at `review`; a model failure never fails a scan or hides data; only
+public product names, the program's name and publisher leave the server (never host names, versions, paths or users),
+and with a local model nothing leaves the PC.
+
+**How much AI there is (measured on 2026-11-26, one machine with 175 applications).** 2 of 9 pipeline stages use AI
+(about 22%). Its effect on results is small: the translator was asked about 40 of 175 programs per scan, picked a
+product for 18 of the first 40, and produced 1 AI-matched finding out of about 1,100 (a weak one, shown as `review`).
+The verdict logic is 0% AI. Free-text AI output was tried and removed in both places because the 7B model wrote
+confident wrong text (invented vendor names; "has the most KEV" for groups without it). ATI has its own AI features
+(CVE summaries through a provider cascade); they are separate from this server, and an optional ATI setting
+(`LLM_LOCAL_FIRST=1`, in our local ATI clone) makes them use the same local model first.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `AI_RESOLVER_URL`, `AI_RESOLVER_MODEL` | empty | Both set = AI on (e.g. `http://127.0.0.1:11434/v1`, `qwen2.5:7b`) |
+| `AI_RESOLVER_API_KEY` | empty | Only for a hosted model |
+| `AI_RESOLVER_TIMEOUT_SECONDS` | 60 | A cold local model needs about 80 s for its first answer: use 180 |
+| `AI_RESOLVER_MAX_PER_SCAN` | 40 | New application names asked per scan |
+| `AI_RESOLVER_MAX_CANDIDATES` | 12 | Real pairs offered per application |
+| `AI_RESOLVER_MIN_CONFIDENCE` | 0.6 | Picks below this are stored as "none" |
+| `AI_RESOLVER_TTL_DAYS` | 14 | A cached pick is asked again after this long |
+
+### 5.6 Adding machines (enrollment)
+
+How a new machine gets the agent, decided by code and reviewed by a person. The dashboard page is **Add machine**; the
+code is `services/enroll.py` and `routers/enroll.py`.
+
+```mermaid
+sequenceDiagram
+    participant M as New machine (bootstrap.ps1)
+    participant S as Inventory server
+    participant AI as Local model (optional)
+    participant P as Person (dashboard)
+    M->>S: facts: OS, build, CPU, admin?, agent installed?
+    S->>S: normalise, look up the fixed variant table (rules decide)
+    S->>AI: raw OS/CPU strings only (no host name)
+    AI-->>S: its own os_family / arch reading
+    S->>S: rules win; AI only fills a field the rules could not read
+    S-->>M: diagnosis (variant, notes, warnings)
+    P->>S: Approve (builds the ZIP, fixes its SHA-256)
+    M->>S: poll until approved
+    M->>S: download package, check SHA-256
+    M->>M: install.ps1 (administrator): checks SHA256SUMS.txt, installs the service
+    M-->>S: agent writes to its database, the server imports it, the machine appears
+```
+
+- **Diagnosis is code.** The report is normalised (CPU code `9`, `AMD64` or `x86_64` all mean x64; a 32-bit Windows on a
+  64-bit CPU is x86) and looked up in a fixed table (`VARIANTS`). Windows has `windows-x64` and `windows-arm64-x64`
+  (Windows 11 on ARM64, which runs the same x64 agent through emulation: not tested on real ARM hardware). Linux has
+  `linux-x64`, `linux-arm64`, `linux-arm` (32-bit, e.g. Cortex-A7) and `linux-x86`; macOS has `macos-x64` and
+  `macos-arm64` (see "Linux and macOS" below). Everything else is recorded as `unsupported` with the reason (32-bit
+  Windows, Windows older than 10, Windows 10 on ARM which cannot emulate x64, macOS older than 10.15, Python older
+  than 3.6, an unknown OS such as FreeBSD).
+- **The model gives a second opinion and cannot override.** It reads the raw strings and answers with an OS family and
+  architecture from fixed lists. It is used only to fill in a field the code could not read (the request then carries
+  a warning, and the rules still check the result: an AI-read x64 on Windows 8.1 is still unsupported). Where it
+  disagrees with a field the code could read, the code wins and the dashboard shows "AI differs". It never chooses or
+  invents a package. A slow or failed answer (`ENROLL_AI_TIMEOUT_SECONDS`) means rules only. Measured on 2026-12-02
+  with Qwen2.5 7B on a real Windows 11 x64 PC: the model read the architecture as x86 although the CPU code said x64;
+  the code kept x64. So the model adds a cross-check and a way to read odd strings, not accuracy.
+- **Linux and macOS: scan, then build the installer at run time.** `bootstrap.sh` (POSIX sh, served at
+  `/api/v1/enroll/bootstrap.sh`) reports facts: kernel, `/etc/os-release` (`ID`, `ID_LIKE`, version), CPU and word size,
+  package manager (`dpkg`, `rpm`, `apk`, `pacman`, `brew`), init system (`systemd`, `launchd`, `openrc`, `sysv`), Python
+  version, root or not. Code picks the variant and the scheduler (macOS = launchd; Linux with systemd = a systemd timer;
+  anything else = cron). The model's extra job here: when the script could not read the package manager or init system, it
+  may name one from a fixed list; the field is then marked "filled in by the AI" and the code still validates it. A value
+  outside the list is ignored. After approval, `build_package` generates `install.sh` for THAT machine (variant, scheduler
+  and interval are substituted from fixed values, never from report text), a per-machine `agent.conf` (server address as
+  the machine used it, plus `INGEST_API_KEY`) and `SHA256SUMS.txt`, and packs a deterministic `tar.gz`. `install.sh` (root)
+  checks every file against the checksums, finds Python 3.6+, copies `inventory_agent.py` to `/opt/inventory-agent`
+  (`/usr/local/inventory-agent` on macOS), keeps an existing `agent.conf`, writes `agent.conf` mode 600, and registers the
+  schedule; `--uninstall` removes it. `bootstrap.sh --install` runs it right after the SHA-256 check. The collector
+  `inventory_agent.py` is Python 3 standard library only and **posts over HTTP** to `/api/v1/inventory` (so there is no
+  shared database password for these machines; the key is the ingest key, one per server), buffers deliveries while the
+  server is down and replays them with their original `collected_at`. Not tested on real Linux or macOS hardware: the
+  parsers are unit-tested against sample `ss`, `dpkg`, `rpm` and `apk` output, and the scripts are syntax-checked with `sh -n`.
+  The Python collector is a stopgap for a C++ one (single codebase, ~3 MB instead of ~15-25 MB); the package builder and
+  the server do not depend on the collector's language.
+- **A person approves.** Nothing is built or served for a request until someone presses Approve, which builds the
+  package and stores its SHA-256. A download rebuilds the ZIP and is refused if the hash differs (the agent or the
+  settings changed): approve again. Reject also revokes an approval. The ZIP is deterministic (fixed timestamps,
+  sorted files), so the same inputs give the same hash.
+- **The package** is `agent\` (InventoryAgent.exe, the libpq DLLs, a generated `config.ini`), `install.ps1`,
+  `SHA256SUMS.txt` and `README.txt`. The agent files sit in a subfolder because `InventoryAgent.exe --install` copies
+  every file beside it into Program Files. `install.ps1` refuses to run without administrator rights, checks every file
+  against `SHA256SUMS.txt`, then starts the agent's own `--install`. An existing `config.ini` is never overwritten (the
+  agent's rule), and the script says so. The server also checks that `InventoryAgent.exe` really is an x64 binary (PE
+  header) before it will ship it as an x64 variant.
+- **Two upload modes.** The agent can write to PostgreSQL (legacy, the default `ENROLL_AGENT_MODE=postgres`) or POST JSON
+  over HTTP (`ENROLL_AGENT_MODE=http`; COLLECTOR_API.md section 8). In PostgreSQL mode the package's `config.ini` carries
+  `ENROLL_AGENT_CONNECTION_STRING`, which includes the agent database password, and the machine must be able to reach that database. This is why approval is a person's
+  decision and why the server warns when it is network-reachable without a login.
+- **Nothing is installed remotely.** The server never connects to a machine. The person at the machine runs the script
+  (`-Install` to install straight after the check). Remote install (WinRM/SSH) would need written authorisation and its
+  own design.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ENROLL_AGENT_MODE` | `postgres` | `http` makes Windows packages upload over HTTP (`ServerUrl` + `ApiKey` in `config.ini`); needs an agent built with HTTP mode. |
+| `ENROLL_AGENT_CONNECTION_STRING` | empty | libpq string written into each package's `config.ini`. Empty = packages cannot be built (diagnosis still works). |
+| `ENROLL_AGENT_DIR` | `<repo>\out` | Folder with the built agent (`agent\build.bat` or `run.bat`) |
+| `ENROLL_INTERVAL_MINUTES` | 5 | `IntervalMinutes` in the package's `config.ini`; the interval of the Linux/macOS schedule (at most 59 with cron) |
+| `ENROLL_SERVER_URL` | empty | Server address written into Linux/macOS packages. Empty = the address the machine used when it reported. |
+| `ENROLL_MAX_PENDING` | 200 | Requests waiting for a decision before new ones get 429 |
+| `ENROLL_AI_TIMEOUT_SECONDS` | 45 | The new machine's script waits this long for the model; then rules only |
+
+### 5.7 Asset-first mapping (prototype, not wired into scans)
+
+`services/asset_first.py` + `tools/asset_first_probe.py` try the direction "asset to CVE" instead of 5.4's "CVE pile to asset".
+Nothing is stored and `threat_matches` is untouched; it exists to learn how NVD and the model behave.
+
+1. **Candidates (code).** NVD CPE dictionary keyword search on the application's name (versions, bitness and brackets removed;
+   falls back to the name without symbols, then the lead word, merging results until one candidate is corroborated by the name).
+   NVD answers one row per version, so rows are collapsed into distinct real `vendor:product` pairs (applications only, not deprecated).
+2. **Pick (AI).** The same local model chooses ONE pair from the numbered list, or none. Without a model, code picks only a single
+   candidate that is corroborated and exactly the name.
+3. **CVEs (NVD).** `cpeName` + `isVulnerable` at the installed version: NVD evaluates the ranges itself. Without `isVulnerable` it
+   also returns CVEs that merely list the product as a platform (Firefox: 25 of 1,215; Python: 3 of 22).
+4. **Verify (code).** Code re-reads every returned CVE's ranges and checks the installed version itself; a CVE it cannot confirm is
+   reported as an NVD-vs-code disagreement and stays `review`. Live runs after the `isVulnerable` fix: 0 disagreements.
+5. **Enrich (ATI).** `GET /api/cves/{id}` adds KEV, EPSS, exploit flags; NVD's CVSS is used when ATI is down or does not know the CVE.
+6. **Status (code).** `vulnerable` needs a bounded range containing the version AND a product identity the name/publisher corroborate
+   (every meaningful word of the name is explained by vendor, product or publisher, so `java:java` is not accepted for the JDK).
+   An AI pick alone, or an "all versions" range, is at most `review`.
+
+Live results (26 Nov and 3 Dec 2026, public products, local qwen2.5:7b, no NVD key): 7-Zip 22.01 -> 15 vulnerable; Firefox 100.0 -> 1,171
+vulnerable + 19 review; Python 3.8.10 -> 19 vulnerable; Notepad++ 8.4.0 -> 13 CVEs, all `review` (vendor `notepad-plus-plus` is not
+corroborated by the name); about 10-30 s and 2-4 NVD requests per application.
+**Open problems:** (a) Java(TM) SE Development Kit is not mapped: `oracle:jdk` is not among the keyword hits (merge ATI's vendor:product
+data as a second candidate source); (b) Windows installer versions that are not NVD's (Python `3.8.10150.0`) can hide CVEs fixed in `3.8.12`;
+(c) CVEs NVD has not analysed yet have no CPE data and cannot be found; (d) without an NVD key a whole inventory takes hours (calculated).
+
+### 5.8 Supported platforms and multi-platform design
+
+**Today: eight variants, three OS families.** Windows uses the C++ service in `agent/`. Enrollment (`services/enroll.py`,
+`VARIANTS`) supports `windows-x64`, `windows-arm64-x64` (emulated, untested on real ARM), `linux-x64/arm64/arm/x86` and
+`macos-x64/arm64`; the Linux and macOS ones ship the Python collector `inventory_agent.py` (5.6, "Linux and macOS"). Every
+other machine is recorded as `unsupported` with the reason and can be added through an Excel upload (5.2).
+
+**The server is platform-neutral.** Every collector sends the same JSON (5.1, `COLLECTOR_API.md`): `machine`,
+`installed_software`, `listening_ports`, `processes`, `services`. Payload models allow extra fields, which are stored in each
+row's `extra` JSONB column. Adding a platform therefore means writing a collector; the server, tables and dashboard do not
+change.
+
+| Platform | Collector | Effort | Source of the data |
+|---|---|---|---|
+| Windows x64 | Done (C++ service) | none | registry Uninstall keys, TCP/UDP tables, services |
+| Windows ARM64 | Native build, or keep emulation | small | same code, native compile |
+| Windows x86 (32-bit) | Same C++ code, 32-bit build | small | WOW6432 keys are already read |
+| Linux (Debian/Ubuntu, RHEL/SUSE, Alpine, Arch) | Python prototype (`inventory_agent.py`) shipped today; C++ collector written (`agent/platform/linux`), not yet run on a real Linux machine | small | `dpkg-query` / `rpm -qa`, `ss -tulpn`, `systemctl` |
+| macOS | Done as a Python prototype (same script); untested on real Macs | small to port | `system_profiler`, `pkgutil`, `lsof -i` |
+| Network, OT, IoT | Agentless: SNMP or SSH poll, or Excel/CSV import | medium | sysDescr and entity MIBs, vendor APIs |
+| Containers and cloud | Image scan (SBOM) or cloud inventory APIs | larger | Syft/Trivy output, AWS SSM, Azure Resource Graph |
+
+That is 6 to 8 targets from 3 collector codebases: Windows (done), one for Linux and macOS, and one agentless.
+
+**Recommended design**
+
+1. **The payload is the only interface.** Add `os_family` and `arch` to the machine object so matching can apply the right
+   ranges (a `COLLECTOR_API.md` change).
+2. **HTTP upload mode in the agent.** The current agent writes to PostgreSQL and the server polls it, so the enrollment
+   package carries one shared database password that cannot be revoked per machine. Every non-Windows collector needs HTTP
+   anyway (`ServerUrl` and `ApiKey`, specified in `COLLECTOR_API.md` and implemented in the agent: done).
+3. **Identity per OS.** Machine id is the Windows `MachineGuid`; use `/etc/machine-id` on Linux and the hardware UUID on
+   macOS. Without one, the existing fallback (UUIDv5 of the lowercased hostname) applies.
+4. **Normalised product names.** Package names differ per OS (`openssl` vs `OpenSSL 3.0.2 (x64)`). Add a normalised name
+   or CPE field on ingest, because matching by display name is what produced the look-alike false positives (see 5.4).
+5. **Enrollment stays code-decided.** Add a `VARIANTS` row for Linux or macOS only when a tested package exists. The model
+   cross-checks and never widens support (5.5).
+6. **Agentless first for quick wins.** SNMP or SSH polling for network gear can reuse `store_delivery` (the single ingest
+   path), the same way Excel does.
+
+**Suggested order:** HTTP mode in the Windows agent, then a Linux collector (Python prototype posting to the existing
+endpoint), then agentless SNMP/SSH, then macOS.
 
 ## 6. API
 
@@ -335,16 +674,28 @@ Base path `/api/v1`. Interactive documentation is at `/api/docs` (Swagger), and 
 | GET | `/stats?machine_id=&os=&status=&hours=` | Dashboard numbers: machines, online, snapshots in the period, unique apps, exposed ports, top software, top ports, recent snapshots. Optional filters: `machine_id` (repeatable), exact `os`, `status` (`online`/`offline`), `hours` (period for the snapshot count and list, default 24, max 2160). |
 | GET | `/machines?q=&limit=&offset=` | Machine list with online flag, snapshot count and current section counts |
 | GET | `/machines/{id}` | One machine |
+| POST | `/remediations` | Start tracking a finding `{machine_id, software_name, cve_id, assignee?, note?}`; sets priority and SLA; returns the existing item if there is one (404 if there is no open finding) |
+| GET | `/remediations?state=&machine_id=&overdue_only=` | Tracked items by due date, with counts per state and the overdue count |
+| GET · PATCH | `/remediations/{id}` | One item with its history · change `state` (allowed moves only; `verified` is set only by a rescan), `assignee`, `note` |
+| GET | `/remediations/export.csv?state=` | Ticket rows as CSV (default: items still being fixed) |
+| PATCH | `/machines/{id}/profile` | Set `criticality` (critical/high/medium/low), `environment` (production/staging/development/test) and `asset_owner` (text); send null to clear. Findings are re-ranked at once. |
 | GET | `/machines/{id}/snapshots` | One machine's snapshot history (newest first by `collected_at`) |
 | GET | `/machines/{id}/{section}?snapshot_id=` | Rows of `software`, `ports`, `processes` or `services`. Current state by default, or a specific snapshot. |
 | GET | `/snapshots?source=` | All deliveries across machines (newest first by arrival), filterable by `agent` / `upload_excel` |
 | GET | `/snapshots/{id}` | One snapshot |
 | GET | `/software?q=` | Current software across all machines, grouped by name, publisher and version, with the list of machines |
 | GET | `/ports?q=&exposed_only=` | Current listening ports across all machines, grouped by protocol, port and process, with an exposed flag |
-| GET | `/vulnerabilities?status=&machine_id=&q=&kev_only=&exploit_only=&severity=&limit=&offset=` | Findings, riskiest first: one row per machine, application and CVE, with risk, severity, CVSS, EPSS, KEV/exploit flags, version range, fixed version, matched ATI product, reason and tied listening ports. `status`: `actionable` (default: vulnerable + review), `vulnerable`, `review`, `ruled_out`, `all`. |
+| GET | `/vulnerabilities?status=&machine_id=&q=&kev_only=&exploit_only=&severity=&limit=&offset=` | Findings, riskiest first: one row per machine, application and CVE, with risk (priority), `confidence`, `fix_check`, `ati_score`, the machine's criticality/environment/owner, severity, CVSS, EPSS, KEV/exploit flags, version range, fixed version, matched ATI product, reason and tied listening ports. `status`: `actionable` (default: vulnerable + review), `vulnerable`, `review`, `ruled_out`, `all`. |
 | GET | `/vulnerabilities/summary?machine_id=` | Counts for findings that need action: findings, machines, applications, CVEs, vulnerable, review, KEV, exploit, by severity, top 10 CVEs |
+| GET | `/vulnerabilities/triage?limit=` | "Fix these first": findings that need action grouped by installed program version (machines, CVEs, vulnerable, review, unchecked, KEV, exploit, highest risk, a `facts` sentence) in priority order, with `ai` = `off`/`working`/`ready`/`failed` and, when ready, a short AI `note` per group |
 | GET | `/vulnerabilities/status` | Whether ATI is enabled, last scan time/result/error, cached ranges, stored findings |
 | POST | `/vulnerabilities/scan` | Start a scan now (202; 503 if `ATI_URL` is unset; 409 if one is running). Poll `/vulnerabilities/status`. |
+| GET | `/enroll/status` | Whether packages can be built and what is in the way, the variants, whether the AI is on, and a warning about who can reach the server |
+| GET | `/enroll/bootstrap.ps1` | The script to run on a new machine (this server's address filled in) |
+| POST | `/enroll/diagnose` | Called by the script with the machine's facts. Stores the request with the decision (201; 429 if too many are waiting). Requires `X-API-Key` if `INGEST_API_KEY` is set. |
+| GET | `/enroll` · `/enroll/{id}` | Requests, newest first · one request (the script polls this for `approved` / `rejected`) |
+| POST | `/enroll/{id}/approve` · `/reject` | Approve (builds the package and fixes its SHA-256; 409 if nothing fits or it cannot be built) · reject or revoke |
+| GET | `/enroll/{id}/package` | The approved ZIP, with header `X-Package-SHA256` (409 unless approved and unchanged since approval) |
 | GET | `/api/health` | Health check (also checks the database connection); with `AGENT_DB_URL` set, also the last agent-DB poll; with `ATI_URL` set, also the threat-intel status |
 
 ## 7. Dashboard
@@ -356,7 +707,7 @@ Base path `/api/v1`. Interactive documentation is at `/api/docs` (Swagger), and 
 | Machine detail | Snapshot picker (defaults to latest) and tabs for Software, Ports (exposed ports highlighted), Processes, Services |
 | Software | Fleet-wide software list. Each row expands to the machines that have it. |
 | Ports | Fleet-wide port list with an "exposed only" switch |
-| Vulnerabilities | Findings from the ATI matching (section 5.4): summary cards, filters (status, search, CISA KEV, public exploit), a table ordered by risk, and a detail dialog with the reason, matched ATI product, version range and the application's listening ports. **Scan now** starts a scan. Shows setup instructions when `ATI_URL` is unset. The Dashboard shows a "Vulnerable software" card when ATI is enabled. |
+| Vulnerabilities | Findings from the ATI matching (section 5.4): summary cards, a "Fix these first" panel (grouped, AI-ranked when the model is on; click a group to filter the table), filters (status, search, CISA KEV, public exploit), a table ordered by risk, and a detail dialog with the reason, matched ATI product, version range and the application's listening ports. **Scan now** starts a scan. Shows setup instructions when `ATI_URL` is unset. The Dashboard shows a "Vulnerable software" card when ATI is enabled. |
 | Snapshots | Every delivery: machine, source, file name, collected and received times, counts |
 | Upload Excel | Drag and drop an `.xlsx`, then see the result or the list of errors |
 
@@ -395,6 +746,12 @@ are untested, because Docker isn't approved on the development laptop. Steps are
 - **Threat intelligence (optional):** the server makes outbound requests only to `ATI_URL` and the NVD API; nothing
   from the inventory is sent to either (ATI gets a product word as a search term, NVD gets a CVE id). The findings
   endpoints are as open as the rest of the dashboard until login exists. `NVD_API_KEY` is optional and goes in `.env`.
+- **Enrollment (optional):** approving a request is open to anyone who can open the dashboard, and an approved package
+  contains the agent database password (`ENROLL_AGENT_CONNECTION_STRING`). The status endpoint says so, and warns
+  separately when the server is bound to loopback only (other machines cannot reach it) or to the network. Keep the
+  server local until login exists, or use a dedicated low-privilege agent database user (the agent needs INSERT,
+  UPDATE and SELECT only). Downloads need the request's unguessable id and an approval; plain `http` exposes the
+  package on the wire, so use https beyond a test network.
 
 **Planned (ownership-ready).** The code is already shaped for per-user visibility:
 
@@ -434,6 +791,14 @@ stay the same.
 | Affected versions from NVD, not from ATI | ATI keeps one range per CVE, which gives false "safe" results for multi-branch products (section 5.4) | Trust ATI's `vuln-version` endpoint |
 | Findings keyed by application, joined at read time | Same finding on every machine with that version; stale findings vanish when the version changes | One row per machine and CVE (more rows, goes stale) |
 | Show `ruled_out` and `review`, not only `vulnerable` | Name matching is heuristic; analysts need to see what was dropped and what is undecided | Show confirmed findings only |
+| AI picks from real candidates; it never recalls or invents names | A 7B model asked to recall NVD names invented plausible wrong ones; choosing from ATI's own list cannot produce a name that does not exist | Free-form name from the model; no AI |
+| AI never decides the status; its findings stay `review` | A wrong security verdict is the costly mistake, and the model's picks were often weak | Let the model confirm matches |
+| Reason codes written by code, not free text from the model | Free text from the 7B model contradicted the numbers next to it | Show the model's sentence |
+| "All versions" ranges are `review` | NVD lists old products under the same name (legacy Edge vs Chromium Edge 158 was flagged `vulnerable`) | Treat all-versions as affected |
+| Local model by default | Application lists are sensitive; the task is small enough for a 7B model | Hosted model (more accurate, data leaves the network) |
+| Enrollment: the code decides the package, the model cross-checks, a person approves | A wrong package or an unapproved credential-bearing download is the costly mistake; on a real PC the 7B model misread an x64 CPU as x86 | Let the model choose the package; install without approval |
+| Packages are hashed at approval and rebuilt on download | A changed agent or setting cannot reach a machine under an old approval | Store the ZIP; trust whatever is on disk |
+| The server never installs on a machine | No remote-execution credentials to hold or leak; the operator sees what runs | WinRM/SSH push (needs written authorisation and its own design) |
 | Excel only, no CSV/JSON upload | One format that non-technical users can fill in; multiple sheets in one file | CSV per section |
 
 ## 12. Limitations and future work
@@ -450,4 +815,14 @@ stay the same.
 | Multiple workers | One uvicorn process | With several workers, move the retention task and the threat-intel scan to a scheduled job so they run once |
 | Product matching | By name (a product word plus vendor agreement), so look-alike names can match: for example "Visual C++ Redistributable" can match Visual Studio CVEs. The detail dialog shows the matched product. | Match on CPE identifiers (agent reads them, or a CPE dictionary lookup) |
 | CVEs without product data | ATI stores vendor/product "Unknown" for CVEs NVD has not analysed yet; they cannot be matched | Re-fetch in ATI later, or match on the CVE description |
-| Scan speed | At most `NVD_MAX_LOOKUPS` (15) NVD fetches per scan without a key, so the first full pass takes many scans | Set `NVD_API_KEY` and raise `NVD_MAX_LOOKUPS` |
+| Scan speed | At most `NVD_MAX_LOOKUPS` (15) NVD fetches per scan without a key, so the first full pass takes many scans. On the test PC, after the first scans about 350 CVEs were still unchecked and most findings were `review` | Set `NVD_API_KEY` and raise `NVD_MAX_LOOKUPS` |
+| CVE data in ATI | About 72% of the 36,425 CVEs collected on 2026-11-26 (90 days of NVD plus the CISA KEV catalog) have vendor "Unknown" because NVD had not analysed them yet; ATI also keeps only network-attack CVEs from NVD | Query NVD directly by product and version (CPE) instead of matching a collected pile |
+| Matching noise | Component packages whose names share a word with a product (for example ".NET workload manifests" against ".NET") produce `review` findings, some with a KEV CVE, that rank high in "Fix these first" | Match on CPE identifiers; skip component packages |
+| AI yield | The name translator produced one weak match on the test PC; the triage order is close to the formula order | A stronger model, or candidates from NVD's CPE dictionary instead of ATI |
+| Triage | Groups are per program version; listening ports and per-machine importance are not weighed | Add exposure to the formula and the group facts |
+| Not built | Explain-each-finding, inventory chat, weekly report, change alerts | Section 5.5, stages 6 to 9 |
+| Enrollment platforms (see 5.8) | Linux and macOS use a Python collector (needs Python 3.6+ on the machine) that is unit-tested but not run on real Linux/macOS hardware; Windows ARM64 runs the x64 agent through emulation (untested); 32-bit Windows is unsupported | Test on real machines; port the collector to C++ (one codebase, no Python) |
+| Enrollment credential | In the default PostgreSQL mode the package carries the agent database password; in HTTP mode it carries the ingest key. Either way one secret is shared by all machines, so it cannot be revoked per machine | Implement the HTTP mode in the agent ([COLLECTOR_API.md](COLLECTOR_API.md)) and issue a key per machine or batch |
+| Enrollment approval | Anyone who can open the dashboard can approve; the bootstrap script is unsigned | Login, then approver roles; sign the scripts and the agent |
+| Enrollment AI | A real test showed the model misreading the CPU; it only cross-checks | Keep it a cross-check, or drop it for this feature; do not let it decide |
+| Enrollment is not tied to machines | An approved request is not linked to the machine that later appears | Match on the hostname or machine id once the first delivery arrives |

@@ -1,12 +1,13 @@
 import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link as RouterLink, useParams } from 'react-router'
 import {
   Alert, Box, Breadcrumbs, Card, CardContent, FormControl, InputLabel, Link, MenuItem, Paper, Select, Stack, Tab, Tabs,
-  Typography,
+  TextField, Typography,
 } from '@mui/material'
 import { DataGrid, type GridColDef } from '@mui/x-data-grid'
 import {
-  type PortRow, type ProcessRow, type Section, type ServiceRow, type SoftwareRow, useMachine, useMachineSection,
+  type Machine, type MachineProfile, type PortRow, type ProcessRow, saveMachineProfile, type Section, type ServiceRow, type SoftwareRow, useMachine, useMachineSection,
   useMachineSnapshots,
 } from '../api'
 import { ErrorBox, ExposedChip, Loading, OnlineChip, SourceChip } from '../components/common'
@@ -77,6 +78,33 @@ function SectionGrid({ machineId, section, snapshotId }: { machineId: string; se
   )
 }
 
+function ProfileEditor({ m }: { m: Machine }) {
+  const qc = useQueryClient()
+  const [owner, setOwner] = useState(m.asset_owner ?? '')
+  const save = async (body: Partial<MachineProfile>) => {
+    await saveMachineProfile(m.id, body)
+    await qc.invalidateQueries()
+  }
+  const sel = (label: string, key: 'criticality' | 'environment', options: string[]) => (
+    <FormControl size="small" sx={{ minWidth: 150 }}>
+      <InputLabel id={`p-${key}`}>{label}</InputLabel>
+      <Select labelId={`p-${key}`} label={label} value={m[key] ?? ''}
+              onChange={(e) => save({ [key]: e.target.value || null })}>
+        <MenuItem value="">Not set</MenuItem>
+        {options.map((o) => <MenuItem key={o} value={o}>{o}</MenuItem>)}
+      </Select>
+    </FormControl>
+  )
+  return (
+    <Stack direction="row" spacing={1.5} sx={{ mt: 1.5, flexWrap: 'wrap', rowGap: 1 }}>
+      {sel('Criticality', 'criticality', ['critical', 'high', 'medium', 'low'])}
+      {sel('Environment', 'environment', ['production', 'staging', 'development', 'test'])}
+      <TextField size="small" label="Owner / team" value={owner} onChange={(e) => setOwner(e.target.value)}
+                 onBlur={() => owner !== (m.asset_owner ?? '') && save({ asset_owner: owner || null })} />
+    </Stack>
+  )
+}
+
 export default function MachineDetail() {
   const { id = '' } = useParams()
   const machine = useMachine(id)
@@ -113,6 +141,7 @@ export default function MachineDetail() {
                   {Object.entries(m.extra).map(([k, v]) => `${k}: ${String(v)}`).join(' · ')}
                 </Typography>
               )}
+              <ProfileEditor m={m} />
             </Box>
             <FormControl size="small" sx={{ minWidth: 320 }}>
               <InputLabel id="snap-label">Snapshot</InputLabel>

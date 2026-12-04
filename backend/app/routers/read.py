@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import Select, distinct, func, or_, select
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Session
@@ -38,7 +39,7 @@ def _row(obj, *cols: str) -> dict:
     return out
 
 
-MACHINE_COLS = ("id", "hostname", "os", "first_seen", "last_seen", "extra")
+MACHINE_COLS = ("id", "hostname", "os", "first_seen", "last_seen", "extra", "criticality", "environment", "asset_owner")
 SNAPSHOT_COLS = ("id", "machine_id", "source", "filename", "collected_at", "received_at",
                  "software_count", "port_count", "process_count", "service_count", "extra")
 
@@ -219,6 +220,29 @@ def get_machine(machine_id: uuid.UUID, session: Session = Depends(get_session), 
         "online": bool(m.last_seen and m.last_seen >= _online_cutoff()),
         "snapshot_count": snapshot_count,
     }
+
+
+CRITICALITY = ("critical", "high", "medium", "low")
+ENVIRONMENT = ("production", "staging", "development", "test")
+
+
+class MachineProfile(BaseModel):
+    """Only the fields you send are changed; send null to clear one."""
+    criticality: Literal["critical", "high", "medium", "low"] | None = None
+    environment: Literal["production", "staging", "development", "test"] | None = None
+    asset_owner: str | None = Field(None, max_length=200)
+
+
+@router.patch("/machines/{machine_id}/profile")
+def set_machine_profile(machine_id: uuid.UUID, body: MachineProfile, session: Session = Depends(get_session),
+                        owner_id=Depends(get_current_owner)):
+    """Set how important the machine is, its environment and who owns it. Findings on it are re-ranked at once."""
+    m = _get_machine(session, machine_id, owner_id)
+    for k in body.model_fields_set:
+        v = getattr(body, k)
+        setattr(m, k, v.strip() or None if isinstance(v, str) else v)
+    session.commit()
+    return {k: getattr(m, k) for k in ("criticality", "environment", "asset_owner")}
 
 
 @router.get("/machines/{machine_id}/snapshots")

@@ -385,3 +385,121 @@ def test_no_ati_url_cannot_scan(monkeypatch):
     monkeypatch.setattr(settings, "ati_url", "")
     with pytest.raises(RuntimeError):
         run_scan()
+
+
+# ---------------------------------------------------------------- false-positive guards
+
+@pytest.mark.parametrize("name,installed,expected", [
+    # Windows records the installer's version, not the product's: the name has the real one
+    ("Microsoft .NET Runtime - 8.0.34 (x64)", "64.136.61665", "8.0.34"),
+    ("Microsoft .NET SDK 8.0.428 (x64)", "8.4.2826.52802", "8.0.428"),
+    ("Microsoft .NET 8.0 Templates 8.0.428 (x64)", "32.11.64674", "8.0.428"),
+    ("Some Tool 3.1.4", None, "3.1.4"),
+    # recorded version agrees with the name (same first two numbers): left alone
+    ("Microsoft Visual C++ 2022 X64 Additional Runtime - 14.50.35719", "14.50.35719", "14.50.35719"),
+    ("Python 3.12.1 (64-bit)", "3.12.1150.0", "3.12.1150.0"),
+    # nothing to take from the name
+    ("Google Chrome", "158.0.8127.89", "158.0.8127.89"),
+    ("Office 16 Click-to-Run Extensibility Component", "16.0.20527.20112", "16.0.20527.20112"),
+])
+def test_effective_version(name, installed, expected):
+    assert ti.effective_version(name, installed)[0] == expected
+
+
+@pytest.mark.parametrize("product,name,publisher,ok", [
+    ("Edge_chromium", "Microsoft Edge", "Microsoft Corporation", True),       # real product, descriptive extra word
+    ("Acrobat_reader", "Adobe Acrobat (64-bit)", "Adobe", True),
+    (".net", "Microsoft .NET Runtime - 8.0.34 (x64)", "Microsoft Corporation", True),
+    ("Microsoft_365", "Microsoft 365 Apps for enterprise - en-us", "Microsoft Corporation", True),
+    ("Asp.net_core", "Microsoft .NET Host - 8.0.34 (x64)", "Microsoft Corporation", False),
+    ("Visual Basic for Applications (VBA)", "Microsoft Visual Studio Code", "Microsoft Corporation", False),
+    ("Visual_studio_code", "Microsoft Visual C++ 2022 X64 Debug Runtime", "Microsoft Corporation", False),
+    ("DirectX Graphics Kernel (DXGKRNL)", "Windows SDK DirectX x64 Remote", "Microsoft Corporation", False),
+    ("Graphics Device Interface (GDI)", "Microsoft Device Inventory Agent", "Microsoft Corporation", False),
+    ("Microsoft_365", "Microsoft Windows Desktop Runtime - 8.0.34 (x64)", "Microsoft Corporation", False),  # no '365'
+])
+def test_product_coverage_rejects_look_alikes(product, name, publisher, ok):
+    assert (ti.product_coverage(product, name, publisher) >= 0.5) is ok
+
+
+def test_dotnet_installer_version_is_not_vulnerable(client, fake, monkeypatch):
+    """The real case: '.NET Runtime - 8.0.34' recorded as 64.136.61665 matched 'Asp.net_core > 11.0.0'."""
+    monkeypatch.setitem(CVES, "net", [
+        {"cve_id": "CVE-2026-0100", "affected_vendor": "Microsoft", "affected_product": ".net", "severity": "High",
+         "cvss_v3_score": 7.5},
+        {"cve_id": "CVE-2026-0101", "affected_vendor": "Microsoft", "affected_product": "Asp.net_core",
+         "severity": "High", "cvss_v3_score": 7.5},
+        {"cve_id": "CVE-2026-0102", "affected_vendor": "Ajax.NET Professional", "affected_product": "Ajax.NET Professional",
+         "severity": "High", "cvss_v3_score": 7.5},
+    ])
+    monkeypatch.setitem(NVD, "CVE-2026-0100", [cpe("microsoft", ".net", si="8.0.0", ee="8.0.40")])
+    monkeypatch.setitem(NVD, "CVE-2026-0101", [cpe("microsoft", "asp.net_core", se="11.0.0")])
+    monkeypatch.setitem(NVD, "CVE-2026-0102", [cpe("ajax.net_professional", "ajax.net_professional", ee="9.0")])
+    send(client, M1, "PC1", [{"name": "Microsoft .NET Runtime - 8.0.34 (x64)", "version": "64.136.61665",
+                              "publisher": "Microsoft Corporation"}])
+    fake.scan()
+    got = {f["cve_id"]: f for f in findings(client, status="all")}
+    assert "CVE-2026-0101" not in got                       # look-alike product: never matched
+    assert got["CVE-2026-0100"]["status"] == "vulnerable"   # real range check, on 8.0.34 taken from the name
+    assert "taken from the product name" in got["CVE-2026-0100"]["reason"]
+    assert got["CVE-2026-0102"]["status"] != "vulnerable"
+    assert not [f for f in got.values() if f["status"] == "vulnerable" and f["cve_id"] != "CVE-2026-0100"]
+
+
+def test_partial_name_not_in_nvd_list_is_ruled_out_but_full_name_stays_review():
+    ranges = [{"vendor": "someoneelse", "product": "other", "version": "*", "end_excl": "2.0"}]
+    words = {"gadget"}
+    j = judge("1.0", ranges, "gadget", "Acme", words)
+    assert j["verdict"] == "unknown" and j["not_listed"]
+    assert ti._decide("1.0", type("R", (), {"ranges": ranges})(), "gadget", "Acme", words, strong=False)[0] == "ruled_out"
+    assert ti._decide("1.0", type("R", (), {"ranges": ranges})(), "gadget", "Acme", words, strong=True)[0] == "review"
+    assert ti._decide("1.0", type("R", (), {"ranges": []})(), "gadget", "Acme", words, strong=False)[0] == "review"
+
+
+def test_is_debian_version():
+    from app.services.threat_intel import is_debian_version
+    for v in ("1:1snap1-0ubuntu5", "1.9.15p5-3ubuntu5.24.04.4", "1:2.43.0-1ubuntu7.5", "7.0.0-44.44~24.04.1", "3.0.11-1~deb12u2"):
+        assert is_debian_version(v), v
+    for v in ("16.2", "1.2.3-4", "2.43.0", "", None, "159.0.1"):
+        assert not is_debian_version(v), v
+
+
+def test_confidence_and_fix_check_labels(client, fake):
+    send(client, M1, "PC-ONE", [ACROBAT, CHROME], [ACRO_PORT, OTHER_PORT])
+    send(client, M2, "PC-TWO", [{**ACROBAT, "version": "26.0"}])
+    fake.scan()
+    by_cve = {f["cve_id"]: f for f in findings(client, status="all") if f["hostname"] == "PC-ONE"}
+    assert by_cve["CVE-2026-0001"]["confidence"] == "high"        # bounded range, name explained
+    assert by_cve["CVE-2026-0001"]["fix_check"] == "below_fixed"  # installed 24.2.1 < fixed 25.1.0
+    assert by_cve["CVE-2026-0002"]["confidence"] == "high"        # clearly outside every range
+    assert by_cve["CVE-2026-0004"]["confidence"] == "low"         # NVD has no product data yet
+
+
+def test_confidence_of_rules():
+    from app.services.threat_intel import confidence_of, fix_check_of
+    assert confidence_of("vulnerable", "x", "name", False) == "high"
+    assert confidence_of("review", "Affected versions not fetched from NVD yet", "name", False) == "low"
+    assert confidence_of("review", "NVD lists this product ... with no version limit ...", "name", False) == "low"
+    assert confidence_of("review", "AI-suggested match", "ai", False) == "medium"
+    assert confidence_of("review", "Not confirmed: Debian", "name", True) == "medium"
+    assert confidence_of("review", "in range, but only part of the product name matched.", "name", False) == "medium"
+    assert confidence_of("ruled_out", "Installed 1 is outside every affected range NVD lists (x).", "name", False) == "high"
+    assert fix_check_of("1.2.0", "1.3.0") == "below_fixed"
+    assert fix_check_of("1.3.0", "1.3.0") == "at_or_above_fixed"
+    assert fix_check_of("1.2.0", None) == "no_fixed_version"
+    assert fix_check_of(None, "1.3.0") == "unknown"
+
+
+def test_machine_profile_reranks_findings(client, fake):
+    send(client, M1, "PC-ONE", [ACROBAT])
+    send(client, M2, "PC-TWO", [ACROBAT])
+    fake.scan()
+    base = {f["hostname"]: f for f in findings(client, status="vulnerable")}
+    assert base["PC-ONE"]["criticality"] is None
+    r = client.patch(f"/api/v1/machines/{M2}/profile", json={"criticality": "low", "environment": "test", "asset_owner": "Lab team"})
+    assert r.status_code == 200 and r.json() == {"criticality": "low", "environment": "test", "asset_owner": "Lab team"}
+    after = {f["hostname"]: f for f in findings(client, status="vulnerable", q="CVE-2026-0001")}
+    assert after["PC-TWO"]["risk"] < after["PC-ONE"]["risk"] or after["PC-ONE"]["risk"] == 100
+    assert after["PC-TWO"]["asset_owner"] == "Lab team" and after["PC-TWO"]["environment"] == "test"
+    assert client.patch(f"/api/v1/machines/{M2}/profile", json={"criticality": "bogus"}).status_code == 422
+    assert client.patch(f"/api/v1/machines/{M2}/profile", json={"criticality": None}).json()["criticality"] is None

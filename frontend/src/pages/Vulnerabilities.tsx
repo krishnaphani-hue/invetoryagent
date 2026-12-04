@@ -12,10 +12,11 @@ import WarningIcon from '@mui/icons-material/GppMaybeOutlined'
 import BugIcon from '@mui/icons-material/BugReportOutlined'
 import RadarIcon from '@mui/icons-material/RadarOutlined'
 import {
-  startThreatScan, useThreatStatus, useVulnSummary, useVulnerabilities, type VulnFilters, type Vulnerability, type VulnStatus,
+  startThreatScan, trackFinding, useThreatStatus, useTriage, useVulnSummary, useVulnerabilities, type Triage, type VulnFilters, type Vulnerability,
+  type VulnStatus,
 } from '../api'
 import { CardGrid, ErrorBox, PageHeader, StatCard } from '../components/common'
-import { timeAgo } from '../format'
+import { fmtDate, timeAgo } from '../format'
 
 type Color = 'error' | 'warning' | 'info' | 'default'
 const severityColor = (s: string | null): Color =>
@@ -32,6 +33,8 @@ const portsText = (v: Vulnerability) => v.ports.map((p) => `${p.protocol ?? ''} 
 const columns: GridColDef<Vulnerability>[] = [
   { field: 'risk', headerName: 'Risk', type: 'number', width: 80,
     renderCell: (p) => <Chip size="small" color={riskColor(p.row.risk)} label={p.row.risk} /> },
+  { field: 'confidence', headerName: 'Confidence', width: 105,
+    renderCell: (p) => <Chip size="small" variant="outlined" color={p.row.confidence === 'high' ? 'success' : p.row.confidence === 'medium' ? 'warning' : 'default'} label={p.row.confidence} /> },
   { field: 'cve_id', headerName: 'CVE', width: 150,
     renderCell: (p) => (
       <Link href={`https://nvd.nist.gov/vuln/detail/${p.row.cve_id}`} target="_blank" rel="noreferrer"
@@ -69,12 +72,26 @@ const columns: GridColDef<Vulnerability>[] = [
 ]
 
 function Detail({ v, onClose }: { v: Vulnerability | null; onClose: () => void }) {
+  const qc = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const track = async () => {
+    if (!v) return
+    setBusy(true)
+    try {
+      await trackFinding({ machine_id: v.machine_id, software_name: v.software_name, cve_id: v.cve_id })
+      await qc.invalidateQueries()
+      onClose()
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <Dialog open={!!v} onClose={onClose} maxWidth="sm" fullWidth>
       {v && (
         <>
           <DialogTitle>
             {v.cve_id} <Chip size="small" sx={{ ml: 1 }} {...STATUS[v.status]} label={STATUS[v.status].label} />
+            {v.match_source === 'ai' && <Chip size="small" variant="outlined" sx={{ ml: 1 }} label="AI-matched" />}
           </DialogTitle>
           <DialogContent>
             <Stack spacing={1.5}>
@@ -84,21 +101,38 @@ function Detail({ v, onClose }: { v: Vulnerability | null; onClose: () => void }
                 {v.publisher ? ` (${v.publisher})` : ''}
               </Typography>
               <Typography variant="body2">
-                <b>Matched ATI product:</b> {v.matched_vendor} / {v.matched_product}. Check this is really the installed
-                application: matching is by name.
+                <b>Matched ATI product:</b> {v.matched_vendor} / {v.matched_product}.{' '}
+                {v.match_source === 'ai'
+                  ? 'A language model suggested this product for the installed application: confirm it before acting.'
+                  : 'Check this is really the installed application: matching is by name.'}
+              </Typography>
+              <Typography variant="body2">
+                <b>Match confidence:</b> {v.confidence} · <b>Installed vs fixed version:</b>{' '}
+                {{ below_fixed: 'installed is below the fixed version', at_or_above_fixed: 'installed is at or above the fixed version',
+                   no_fixed_version: 'no fixed version listed', unknown: 'cannot compare' }[v.fix_check]}
+              </Typography>
+              <Typography variant="body2">
+                <b>Asset:</b> criticality {v.criticality ?? 'not set'} · environment {v.environment ?? 'not set'} · owner{' '}
+                {v.asset_owner ?? 'not set'} (set on the machine page; criticality scales the Risk number)
               </Typography>
               <Typography variant="body2">
                 <b>Vulnerable range:</b> {v.vulnerable_range ?? 'unknown'} · <b>Fixed in:</b> {v.fixed_version ?? 'unknown'}
               </Typography>
               <Typography variant="body2">
                 <b>Severity:</b> {v.severity ?? '—'} · <b>CVSS:</b> {v.cvss_v3 ?? '—'} · <b>EPSS:</b>{' '}
-                {v.epss == null ? '—' : `${(v.epss * 100).toFixed(1)}%`} · <b>Risk:</b> {v.risk}/100
+                {v.epss == null ? '—' : `${(v.epss * 100).toFixed(1)}%`} · <b>Priority:</b> {v.risk}/100 (ATI score {v.ati_score ?? 'n/a'})
               </Typography>
               <Typography variant="body2">
                 <b>Listening ports of this application:</b> {v.ports.length ? portsText(v) : 'none found'}
               </Typography>
               {v.ai_summary && <Typography variant="body2" color="text.secondary">{v.ai_summary}</Typography>}
               <Link href={`https://nvd.nist.gov/vuln/detail/${v.cve_id}`} target="_blank" rel="noreferrer">View on NVD</Link>
+              {v.status !== 'ruled_out' && (
+                v.remediation
+                  ? <Alert severity="info">Tracked: {v.remediation.state.replace('_', ' ')}, due {fmtDate(v.remediation.due_at)}
+                      {v.remediation.overdue ? ' (overdue)' : ''}. See the Remediation page.</Alert>
+                  : <Button variant="contained" onClick={track} disabled={busy}>Track fix (adds an SLA and a ticket row)</Button>
+              )}
             </Stack>
           </DialogContent>
         </>
@@ -107,10 +141,57 @@ function Detail({ v, onClose }: { v: Vulnerability | null; onClose: () => void }
   )
 }
 
+const TRIAGE_SOURCE: Record<Triage['ai'], (model: string | null) => string> = {
+  off: () => 'Ordered by risk',
+  working: () => 'Ordered by risk, AI ranking in progress…',
+  ready: (m) => `AI-ranked${m ? ` (${m})` : ''}`,
+  failed: () => 'Ordered by risk (AI ranking unavailable)',
+}
+
+/** Findings grouped by installed program version, most urgent first. Click a group to filter the table to it. */
+function TriagePanel({ triage, onPick }: { triage: Triage | undefined; onPick: (software: string) => void }) {
+  if (!triage || triage.items.length === 0) return null
+  return (
+    <Paper sx={{ p: 2, my: 2 }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', mb: 1 }}>
+        <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>Fix these first</Typography>
+        <Chip size="small" variant="outlined" color={triage.ai === 'ready' ? 'primary' : 'default'}
+              label={TRIAGE_SOURCE[triage.ai](triage.model)} />
+        <Typography variant="caption" color="text.secondary">
+          {triage.total_groups} program version{triage.total_groups === 1 ? '' : 's'} with findings
+        </Typography>
+      </Stack>
+      <Stack spacing={0.5} divider={<Box sx={{ borderTop: 1, borderColor: 'divider' }} />}>
+        {triage.items.map((g) => (
+          <Box key={`${g.software_name}|${g.software_version}`} onClick={() => onPick(g.software_name)}
+               sx={{ display: 'flex', gap: 1.5, py: 0.75, cursor: 'pointer', alignItems: 'baseline', '&:hover': { bgcolor: 'action.hover' } }}>
+            <Typography variant="body2" color="text.secondary" sx={{ width: 22, textAlign: 'right', flexShrink: 0 }}>{g.rank}</Typography>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                {g.software_name} {g.software_version ?? ''}
+                {g.vulnerable > 0 && <Chip size="small" color="error" label="Vulnerable" sx={{ ml: 1 }} />}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">{g.facts}</Typography>
+              {g.note && <Typography variant="body2">{g.note}</Typography>}
+            </Box>
+          </Box>
+        ))}
+      </Stack>
+      {triage.ai === 'ready' && (
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+          The model only reorders the groups and picks which reasons to show; the numbers, the wording and the statuses
+          come from the scan. Programs with confirmed vulnerable findings always stay on top.
+        </Typography>
+      )}
+    </Paper>
+  )
+}
+
 export default function Vulnerabilities() {
   const qc = useQueryClient()
   const status = useThreatStatus()
   const summary = useVulnSummary()
+  const triage = useTriage()
   const [filters, setFilters] = useState<VulnFilters>({ status: 'actionable', kev_only: false, exploit_only: false, q: '' })
   const [search, setSearch] = useState('')
   const deferred = useDeferredValue(search)
@@ -125,6 +206,7 @@ export default function Vulnerabilities() {
     if (wasRunning.current && !running) {
       qc.invalidateQueries({ queryKey: ['vulnerabilities'] })
       qc.invalidateQueries({ queryKey: ['vulnerability-summary'] })
+      qc.invalidateQueries({ queryKey: ['vulnerability-triage'] })
     }
     wasRunning.current = running
   }, [running, qc])
@@ -186,6 +268,8 @@ export default function Vulnerabilities() {
         <StatCard label="CISA KEV" value={s?.kev ?? '—'} hint="known to be exploited in the wild" icon={<WarningIcon />} />
         <StatCard label="Public exploit" value={s?.exploit ?? '—'} hint="exploit code is published" icon={<BugIcon />} />
       </CardGrid>
+
+      <TriagePanel triage={triage.data} onPick={(software) => { setSearch(software); setFilters({ ...filters, status: 'actionable' }) }} />
 
       <Paper sx={{ p: 2, my: 2 }}>
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ alignItems: { md: 'center' } }}>

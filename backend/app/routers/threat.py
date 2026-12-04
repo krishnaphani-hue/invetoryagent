@@ -4,6 +4,7 @@ Findings are stored per application (threat_matches, see services/threat_intel.p
 machine's current software, so every machine that has an affected version installed gets the finding.
 """
 import uuid
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -14,8 +15,8 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.db import get_session
 from app.deps import get_current_owner, scope_machines
-from app.models import CveRange, InstalledSoftware, ListeningPort, Machine, ThreatMatch
-from app.services import threat_intel
+from app.models import Remediation, CveRange, InstalledSoftware, ListeningPort, Machine, ProductAlias, ThreatMatch
+from app.services import product_resolver, threat_intel, triage
 from app.services.queries import current_snapshot_ids, exposed_py, ilike_any
 
 router = APIRouter(prefix="/api/v1/vulnerabilities", tags=["threat-intel"])
@@ -24,16 +25,20 @@ ACTIONABLE = ("vulnerable", "review")
 TM = ThreatMatch
 _HAS_EXPLOIT = or_(TM.has_public_poc, TM.has_metasploit, TM.has_nuclei)
 
-# 0-100, higher = fix first. CVSS dominates; CISA KEV (known exploited), a public exploit and EPSS raise it.
-RISK = func.least(
-    100,
-    func.round(
-        func.coalesce(TM.cvss_v3, 0) * 5
-        + case((TM.is_cisa_kev, 30), else_=0)
-        + case((_HAS_EXPLOIT, 15), else_=0)
-        + func.coalesce(TM.epss, 0) * 15
-    ).cast(Integer),
+# 0-100, higher = fix first. Base = ATI's CVE score (ATI's risk_score.py); older ATI versions send none, then the
+# legacy formula below (CVSS dominates; KEV, a public exploit and EPSS raise it) is used. The machine's criticality
+# then scales it: critical x1.2, high x1.1, medium or not set x1.0, low x0.8 (capped at 100).
+_LEGACY = (
+    func.coalesce(TM.cvss_v3, 0) * 5
+    + case((TM.is_cisa_kev, 30), else_=0)
+    + case((_HAS_EXPLOIT, 15), else_=0)
+    + func.coalesce(TM.epss, 0) * 15
 )
+CRIT_FACTOR = case(
+    (Machine.criticality == "critical", 1.2), (Machine.criticality == "high", 1.1),
+    (Machine.criticality == "low", 0.8), else_=1.0,
+)
+RISK = func.least(100, func.round(func.coalesce(TM.ati_score, _LEGACY) * CRIT_FACTOR).cast(Integer))
 
 
 def _findings(owner_id, status: str, machine_id: list[uuid.UUID], q: str | None, kev_only: bool,
@@ -46,6 +51,7 @@ def _findings(owner_id, status: str, machine_id: list[uuid.UUID], q: str | None,
             InstalledSoftware.machine_id, Machine.hostname,
             InstalledSoftware.name.label("software_name"), InstalledSoftware.version.label("software_version"),
             InstalledSoftware.publisher, TM, RISK.label("risk"),
+            Machine.criticality, Machine.environment, Machine.asset_owner,
         )
         .join(cur, cur.c.snapshot_id == InstalledSoftware.snapshot_id)
         .join(Machine, Machine.id == InstalledSoftware.machine_id)
@@ -102,9 +108,15 @@ def list_vulnerabilities(
                 (p.protocol, p.port, exposed_py(p.local_address), f"{p.path or ''} {p.process_name or ''}".lower())
             )
 
+    tracked = {}
+    if rows:
+        for it in session.execute(select(Remediation).where(Remediation.machine_id.in_(machine_ids))).scalars():
+            tracked[(it.machine_id, it.software_name, it.cve_id)] = it
+    now = datetime.now(timezone.utc)
     items = []
     for r in rows:
         m: ThreatMatch = r.ThreatMatch
+        t = tracked.get((r.machine_id, r.software_name, m.cve_id))
         tied = []
         for proto, port, exposed, hay in ports.get(r.machine_id, []):
             if m.match_token and m.match_token in hay and (proto, port) not in {(t["protocol"], t["port"]) for t in tied}:
@@ -119,6 +131,11 @@ def list_vulnerabilities(
             "has_metasploit": m.has_metasploit, "has_nuclei": m.has_nuclei,
             "vulnerable_range": m.vulnerable_range, "fixed_version": m.fixed_version,
             "matched_vendor": m.vendor, "matched_product": m.product, "ai_summary": m.ai_summary,
+            "match_source": m.match_source, "confidence": m.confidence, "fix_check": m.fix_check,
+            "ati_score": m.ati_score, "criticality": r.criticality, "environment": r.environment,
+            "asset_owner": r.asset_owner,
+            "remediation": None if t is None else {"id": str(t.id), "state": t.state, "due_at": t.due_at,
+                                                    "overdue": t.state in ("open", "in_progress", "fixed") and t.due_at < now},
             "exposed": any(t["exposed"] for t in tied), "ports": tied[:8],
         })
     return {"total": total, "items": items}
@@ -163,6 +180,34 @@ def summary(
     }
 
 
+@router.get("/triage")
+def triage_findings(
+    limit: int = Query(8, ge=1, le=50),
+    session: Session = Depends(get_session),
+    owner_id=Depends(get_current_owner),
+):
+    """What to fix first: findings that need action, grouped by installed program version and ordered.
+
+    The grouping and every number come from the database; with the AI model on, it only reorders the groups and
+    writes a short reason (services/triage.py). Without it, or while it works, the order comes from a formula."""
+    sub = _findings(owner_id, "actionable", [], None, False, False, []).subquery()
+    t = sub.c
+    rows = session.execute(
+        select(
+            t.software_name, t.software_version,
+            func.count(distinct(t.machine_id)).label("machines"),
+            func.count(distinct(t.cve_id)).label("cves"),
+            func.count(distinct(t.cve_id)).filter(t.status == "vulnerable").label("vulnerable"),
+            func.count(distinct(t.cve_id)).filter(t.status == "review").label("review"),
+            func.count(distinct(t.cve_id)).filter(t.reason.like("Affected versions not fetched%")).label("unchecked"),
+            func.count(distinct(t.cve_id)).filter(t.is_cisa_kev).label("kev"),
+            func.count(distinct(t.cve_id)).filter(or_(t.has_public_poc, t.has_metasploit, t.has_nuclei)).label("exploit"),
+            func.max(t.risk).label("max_risk"),
+        ).group_by(t.software_name, t.software_version)
+    ).all()
+    return triage.triage([dict(r._mapping) for r in rows], limit)
+
+
 @router.get("/status")
 def threat_status(session: Session = Depends(get_session)):
     """Is the ATI integration on, when did it last run, what did it find."""
@@ -171,6 +216,9 @@ def threat_status(session: Session = Depends(get_session)):
         "ati_url": settings.ati_url or None,
         "poll_minutes": settings.ati_poll_minutes,
         "max_range_lookups": settings.nvd_max_lookups,
+        "name_translator": product_resolver.enabled(),
+        "translated_applications": session.scalar(
+            select(func.count()).select_from(ProductAlias).where(ProductAlias.vendor.is_not(None))),
         "cached_ranges": session.scalar(select(func.count()).select_from(CveRange)),
         "stored_findings": session.scalar(select(func.count()).select_from(ThreatMatch)),
         **threat_intel.status,

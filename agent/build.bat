@@ -13,8 +13,8 @@ if not defined PG for /f "delims=" %%d in ('dir /b /ad /o-n "%ProgramFiles%\Post
 if not defined PG (echo PostgreSQL with libpq headers not found under %ProgramFiles%\PostgreSQL & exit /b 1)
 echo Using PostgreSQL at %PG%
 if not exist out mkdir out
-cl /nologo /std:c++17 /O2 /EHsc /MT /utf-8 /W3 /I"%PG%\include" main.cpp /Fe:out\InventoryAgent.exe /Fo:out\ ^
-   /link /LIBPATH:"%PG%\lib" libpq.lib advapi32.lib iphlpapi.lib ws2_32.lib version.lib user32.lib shell32.lib /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /MANIFEST:EMBED /MANIFESTINPUT:InventoryAgent.manifest || exit /b 1
+cl /nologo /std:c++17 /O2 /EHsc /MT /utf-8 /W3 /DINVENTORY_POSTGRES /I"%PG%\include" core\agent.cpp platform\win\platform_win.cpp platform\win\service_win.cpp /Fe:out\InventoryAgent.exe /Fo:out\ ^
+   /link /LIBPATH:"%PG%\lib" libpq.lib advapi32.lib iphlpapi.lib ws2_32.lib version.lib winhttp.lib user32.lib shell32.lib /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /MANIFEST:EMBED /MANIFESTINPUT:InventoryAgent.manifest || exit /b 1
 copy /y config.ini out\config.ini >nul
 rem libpq.dll and its dependencies must sit beside the exe
 for %%f in (libpq.dll libssl-3-x64.dll libcrypto-3-x64.dll libintl-9.dll libiconv-2.dll libwinpthread-1.dll zlib1.dll) do (

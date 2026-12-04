@@ -38,6 +38,34 @@ class Settings(BaseSettings):
     nvd_max_lookups: int = 15         # NVD requests per scan (riskiest CVEs first); the rest wait for the next scan
     nvd_range_ttl_days: int = 7       # how long a CVE's looked-up ranges are reused
 
+    # Optional AI "name translator" (services/product_resolver.py): asks a language model which NVD vendor:product an
+    # installed application is, by PICKING one of a short list of real vendor:product pairs taken from ATI (e.g. 'Java(TM)
+    # SE Development Kit 17' -> Oracle:JDK); it never invents names. Any OpenAI-compatible chat API works, including a
+    # local Ollama (http://127.0.0.1:11434/v1), so nothing has to leave the network. Only the application name,
+    # publisher and the candidate names are sent, never host names. Empty URL = off; matching then uses names only.
+    ai_resolver_url: str = ""
+    ai_resolver_model: str = ""
+    ai_resolver_api_key: str = ""
+    ai_resolver_timeout_seconds: int = 60
+    ai_resolver_max_per_scan: int = 40   # new applications translated per scan; the rest wait for the next scan
+    ai_resolver_min_confidence: float = 0.6
+    ai_resolver_max_candidates: int = 12  # real vendor:product pairs offered to the model per application
+    ai_resolver_ttl_days: int = 14        # a cached answer is asked again after this long (ATI's CVEs keep growing)
+
+    # Machine enrollment (services/enroll.py): a bootstrap script on a new machine reports its OS and CPU, the server
+    # decides which agent package fits (the AI_RESOLVER_* model gives a second opinion), a person approves it, and the
+    # machine downloads a ZIP with the agent and a config.ini. The agent only writes to PostgreSQL today (no HTTP
+    # mode yet), so the package's config.ini carries this libpq connection string. It contains the agent database
+    # password, so the host must be reachable from the new machines and treat approved packages as secrets.
+    # Empty = enrollment is off (the diagnosis still works, but no package can be approved or built).
+    enroll_agent_mode: str = "postgres"   # "http" = Windows packages upload over HTTP (needs an agent build with HTTP mode; no database password)
+    enroll_agent_connection_string: str = ""
+    enroll_agent_dir: str = ""            # folder with the built agent (InventoryAgent.exe + DLLs); empty = <repo>/out
+    enroll_server_url: str = ""           # address written into Linux/macOS packages; empty = the address the machine used
+    enroll_interval_minutes: int = 5      # IntervalMinutes written into the package's config.ini
+    enroll_max_pending: int = 200         # diagnoses waiting for a decision before new ones are refused
+    enroll_ai_timeout_seconds: int = 45   # the new machine's script waits for this; a slow model is skipped, rules decide
+
     frontend_dist: Path = REPO_ROOT / "frontend" / "dist"
 
 

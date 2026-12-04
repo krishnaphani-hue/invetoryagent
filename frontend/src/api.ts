@@ -30,6 +30,9 @@ export interface Machine {
   last_seen: string | null
   extra: Record<string, unknown> | null
   online: boolean
+  criticality: 'critical' | 'high' | 'medium' | 'low' | null
+  environment: 'production' | 'staging' | 'development' | 'test' | null
+  asset_owner: string | null
   snapshot_count: number
   software_count?: number | null
   port_count?: number | null
@@ -91,6 +94,12 @@ export interface Vulnerability {
   is_cisa_kev: boolean; has_public_poc: boolean; has_metasploit: boolean; has_nuclei: boolean
   vulnerable_range: string | null; fixed_version: string | null
   matched_vendor: string | null; matched_product: string | null; ai_summary: string | null
+  match_source: 'name' | 'ai' // 'ai' = found only through the AI name translator's vendor:product suggestion
+  confidence: 'high' | 'medium' | 'low'
+  fix_check: 'below_fixed' | 'at_or_above_fixed' | 'no_fixed_version' | 'unknown'
+  ati_score: number | null
+  criticality: Machine['criticality']; environment: Machine['environment']; asset_owner: string | null
+  remediation: { id: string; state: string; due_at: string; overdue: boolean } | null
   exposed: boolean; ports: PortRef[]
 }
 export interface VulnFilters {
@@ -104,6 +113,15 @@ export interface VulnSummary {
   vulnerable: number; review: number; kev: number; exploit: number
   by_severity: Record<string, number>
   top_cves: { cve_id: string; severity: string | null; cvss_v3: number | null; is_cisa_kev: boolean; risk: number; machines: number; software: string }[]
+}
+/** One group of findings = one installed program version; `facts` is built by the server, `note` is the AI's reason. */
+export interface TriageItem {
+  rank: number; software_name: string; software_version: string | null
+  machines: number; cves: number; vulnerable: number; review: number; unchecked: number
+  kev: number; exploit: number; max_risk: number; facts: string; note: string | null
+}
+export interface Triage {
+  ai: 'off' | 'working' | 'ready' | 'failed'; model: string | null; total_groups: number; items: TriageItem[]
 }
 export interface ThreatStatus {
   enabled: boolean; ati_url: string | null; poll_minutes: number; max_range_lookups: number
@@ -171,6 +189,14 @@ export const useVulnerabilities = (f: VulnFilters) =>
 export const useVulnSummary = () =>
   useQuery({ queryKey: ['vulnerability-summary'], queryFn: () => get<VulnSummary>('/vulnerabilities/summary') })
 
+/** "Fix these first". The AI order arrives a few seconds after the first (formula) answer, so poll until it does. */
+export const useTriage = () =>
+  useQuery({
+    queryKey: ['vulnerability-triage'],
+    queryFn: () => get<Triage>('/vulnerabilities/triage', { limit: 8 }),
+    refetchInterval: (q) => (q.state.data?.ai === 'working' ? 3000 : false),
+  })
+
 /** Polls faster while a scan is running. */
 export const useThreatStatus = () =>
   useQuery({
@@ -180,3 +206,86 @@ export const useThreatStatus = () =>
   })
 
 export const startThreatScan = async () => (await http.post('/vulnerabilities/scan')).data
+
+// ---------- machine enrollment (backend/app/routers/enroll.py) ----------
+export interface EnrollAi {
+  ran: boolean
+  model?: string
+  os_family?: string
+  arch?: string
+  confidence?: number
+  agrees?: boolean
+  error?: string
+}
+
+export interface Enrollment {
+  id: string
+  created_at: string
+  hostname: string | null
+  remote_addr: string | null
+  status: 'pending' | 'approved' | 'rejected' | 'unsupported'
+  variant: string | null
+  decided_at: string | null
+  package_sha256: string | null
+  package_bytes: number | null
+  downloads: number
+  facts: Record<string, unknown>
+  os_family: string
+  arch: string
+  supported: boolean
+  emulated: boolean
+  source: 'rules' | 'rules+ai'
+  notes: string[]
+  warnings: string[]
+  ai: EnrollAi | null
+}
+
+export interface EnrollStatus {
+  can_build: boolean
+  problems: string[]
+  ai_enabled: boolean
+  agent_dir: string
+  local_only: boolean
+  variants: { id: string; label: string }[]
+  warning: string
+}
+
+export const useEnrollStatus = () =>
+  useQuery({ queryKey: ['enroll-status'], queryFn: () => get<EnrollStatus>('/enroll/status') })
+
+/** New requests arrive from other machines, so poll. */
+export const useEnrollments = () =>
+  useQuery({
+    queryKey: ['enrollments'],
+    queryFn: () => get<{ items: Enrollment[] }>('/enroll'),
+    refetchInterval: 5000,
+  })
+
+export const decideEnrollment = async (id: string, action: 'approve' | 'reject') =>
+  (await http.post<Enrollment>(`/enroll/${id}/${action}`)).data
+
+export type MachineProfile = Pick<Machine, 'criticality' | 'environment' | 'asset_owner'>
+export const saveMachineProfile = async (id: string, body: Partial<MachineProfile>) =>
+  (await http.patch<MachineProfile>(`/machines/${id}/profile`, body)).data
+
+export type RemState = 'open' | 'in_progress' | 'fixed' | 'verified' | 'accepted_risk' | 'false_positive'
+export interface Remediation {
+  id: string; machine_id: string; hostname: string | null; software_name: string; software_version: string | null
+  cve_id: string; state: RemState; priority: number; sla_days: number; due_at: string; assignee: string | null
+  note: string | null; created_at: string; updated_at: string; fixed_at: string | null; verified_at: string | null
+  overdue: boolean; days_left: number | null
+}
+export interface RemediationList { total: number; overdue: number; by_state: Record<RemState, number>; items: Remediation[] }
+export interface RemediationDetail extends Remediation { events: { at: string; actor: string; event: string }[] }
+export const useRemediations = (state: RemState[], overdueOnly: boolean) =>
+  useQuery({
+    queryKey: ['remediations', state, overdueOnly],
+    queryFn: () => get<RemediationList>('/remediations', { state, overdue_only: overdueOnly }),
+    refetchInterval: 30_000,
+  })
+export const useRemediation = (id: string | null) =>
+  useQuery({ queryKey: ['remediation', id], enabled: !!id, queryFn: () => get<RemediationDetail>(`/remediations/${id}`) })
+export const trackFinding = async (b: { machine_id: string; software_name: string; cve_id: string; assignee?: string }) =>
+  (await http.post<Remediation>('/remediations', b)).data
+export const updateRemediation = async (id: string, b: { state?: RemState; assignee?: string | null; note?: string | null }) =>
+  (await http.patch<Remediation>(`/remediations/${id}`, b)).data

@@ -33,8 +33,12 @@ cd backend; .\.venv\Scripts\python.exe -m pytest tests\test_excel.py::test_missi
 cd backend; .\.venv\Scripts\python.exe -m alembic revision -m "..."   # new migration (hand-written)
 cd frontend; npm run build                                      # tsc type-check + vite build
 backend\.venv\Scripts\python.exe tools\fake_collector.py --machines 5 --runs 3   # default URL :8080
-cd agent; cmd /c .\build.bat                                   # build the agent into agent\out (auto-detects PostgreSQL)
+cd agent; cmd /c .uild.bat                                   # build the agent into agent\out (auto-detects PostgreSQL)
+cd agent\tests; cmd /c build_tests.bat                         # portable-core C++ tests (fake platform, no libpq)
 cd backend; .\.venv\Scripts\python.exe -m pytest tests\test_threat_intel.py -q   # threat-intel tests (fake ATI + NVD, no network)
+cd backend; .\.venv\Scripts\python.exe -m pytest tests\test_product_resolver.py tests\test_triage.py -q   # AI features (fake model)
+cd backend; .\.venv\Scripts\python.exe -m pytest tests\test_enroll.py -q   # enrollment (fake model, temp agent folder)
+<ATI folder>\.venv\Scripts\python.exe scripts\load_ati_cves.py --ati-dir <ATI folder>   # fill ATI's empty CVE database (KEV + 90 days NVD + EPSS)
 ```
 
 `run.ps1` and `dev.ps1` reload PATH from the machine/user environment (VS Code terminals can have a stale PATH
@@ -69,7 +73,9 @@ running on 8080; check before starting another one, and don't stop processes you
   `127.0.0.1` = local only; `APP_PORT`). The dashboard uses relative `/api/v1` URLs, so there is no
   per-environment frontend config and no CORS. In dev, Vite proxies `/api` to :8000; in run mode `app/main.py`
   serves `frontend/dist` with an SPA fallback. On a hosted server nginx (`deploy/nginx.conf`) only adds HTTPS.
-  Agents choose the server via `ServerUrl` / `ApiKey` in their `config.ini`.
+  `docs/COLLECTOR_API.md` specifies `ServerUrl` / `ApiKey` in the agent's `config.ini`; **the agent
+  (`agent/core` + `agent/platform/win`) implements HTTP upload (WinHTTP) when `ServerUrl` is set**, else it falls back to PostgreSQL mode, which reads `ConnectionString`, `IntervalMinutes`,
+  `CollectInstalledSoftware`, `BufferDirectory` and writes to PostgreSQL, which the server polls.
 - **Threat intelligence is optional and separate.** ATI is another repo/app (own DB, own port, use 8001): talk to it
   only over HTTP via `AtiClient`; never copy its code in (it has no license file). ATI supplies candidate CVEs and risk
   data (`GET /api/cves?search=`). **Affected version ranges must come from NVD (`NvdClient`), never from ATI's
@@ -78,6 +84,39 @@ running on 8080; check before starting another one, and don't stop processes you
   machine ids and is fully rebuilt by every scan (`run_scan` replaces all rows except those of applications whose ATI
   search failed). Unknown or undecidable is `review`, never `ruled_out`. A scan must never overwrite findings when ATI is
   down. Tests use `httpx.MockTransport` for both ATI and NVD; `conftest._clean` also truncates the threat tables.
+- **AI name translator is optional and only picks** (`services/product_resolver.py`, `AI_RESOLVER_*`). It chooses an
+  application's vendor:product from a numbered list of REAL pairs built from ATI's data
+  (`threat_intel._alias_candidates`); never ask a model to recall names (a 7B model invents plausible wrong ones).
+  Picks are cached in `threat_product_aliases`. Never let its output decide a status by itself: a pick applies only to
+  CVEs of that vendor:product, the NVD version check still decides, and findings found only through it
+  (`match_source='ai'`) stay `review`. Send only name, publisher and the candidate names. A model failure must not fail
+  a scan. Tests use `httpx.MockTransport` for the model too, and `conftest` switches the real model off whatever `.env` says.
+- **Triage only reorders** (`services/triage.py`, `GET /vulnerabilities/triage`). Grouping and every number are SQL/code;
+  the model (same `AI_RESOLVER_*` settings, run in a background thread, cached by the facts) may only return an order and
+  reason CODES. `apply_ranking` is the guard: unknown ids dropped, omitted groups keep formula position, groups with
+  confirmed vulnerable findings always on top, a code is shown only if it holds for the numbers and the sentence is
+  written by code (`render_note`). Never show model-written free text next to counts (a 7B model got them wrong). Never
+  let the model change a status or a count. Fallback is the formula.
+- **Enrollment: code decides, the model cross-checks, a person approves** (`services/enroll.py`, `routers/enroll.py`,
+  `enroll_assets/*.ps1`, `/enroll` page). A bootstrap script on the new machine reports OS/CPU facts; `rule_plan` looks
+  the normalised result up in the fixed `VARIANTS` table (the only place that decides support). The model (same
+  `AI_RESOLVER_*` settings) may only fill a field the code could not read, and the rules still check it; on a real
+  Windows 11 x64 PC it read x64 as x86, so never let it choose or override. Never send the host name to the model.
+  Approve builds the ZIP and stores its SHA-256; a download rebuilds it and is refused if it differs (so the build must
+  stay deterministic: sorted files, fixed timestamps). The agent files go in `agent\` inside the ZIP because
+  `InventoryAgent.exe --install` copies every file beside it. Linux/macOS (`bootstrap.sh`, `enroll_assets/install.sh` + `inventory_agent.py`, a Python stdlib collector that POSTs to `/api/v1/inventory`): the model may also fill a missing `pkg_manager`/`init_system` from fixed lists, never anything else; `install.sh` placeholders get fixed values only (variant, `systemd|launchd|cron`, interval), never report text; the package is a deterministic tar.gz whose hash includes the stored `server_url` and scheduler. Keep `.sh`/`.py` assets ASCII. The server never installs on a machine. The package
+  carries the agent DB password (`ENROLL_AGENT_CONNECTION_STRING`) in the default `ENROLL_AGENT_MODE=postgres` (HTTP mode writes `ServerUrl`/`ApiKey` instead): treat it as a
+  secret. `.ps1` assets must stay ASCII (Windows PowerShell 5.1 reads BOM-less files as ANSI). Never run `install.ps1` or
+  `bootstrap.ps1 -Install` on the dev laptop: the user's own agent service is installed there.
+- **Remediation: a person tracks, code verifies** (`services/remediation.py`, DESIGN 5.4). Items are per machine + application name + CVE and never deleted; `verify_all` runs at the end of every `run_scan` and is the only thing that may set `verified` (finding gone from the machine's current software) or reopen an item (finding still present in data NEWER than the claim: never reopen on stale data). Keep the SLA table and the allowed state moves in code, not in the UI.
+- **Asset-first mapping is a prototype** (`services/asset_first.py`, `tools/asset_first_probe.py`, DESIGN 5.7; not wired into scans,
+  writes nothing). Application -> NVD CPE candidates (real pairs) -> model PICKS one -> NVD `cpeName` + `isVulnerable` at the installed
+  version -> code re-checks every range -> ATI enriches by CVE id -> code sets the status. `vulnerable` needs a bounded range AND an
+  identity the name/publisher corroborate (`corroborated`: every meaningful name word explained); an AI pick alone is `review`. Keep pairs
+  in NVD's escaped spelling (`notepad\+\+`) for queries and `plain()` them for comparing/showing the model. Don't run the probe's
+  `--from-db` without the user's say-so: it sends their installed-software names to NVD. Tests: `tests\test_asset_first.py`.
+- **"All versions" never makes a finding `vulnerable`.** An NVD range with no bound and no listed version is `review`
+  (legacy Edge `microsoft:edge` vs Chromium Edge); a bounded range wins over an unbounded one (`judge`, `is_bounded`).
 - **Sync stack.** SQLAlchemy 2 sync + psycopg 3, sync FastAPI routes (thread pool).
 - **Tests** derive their DB from `DATABASE_URL` + `_test` (`tests/conftest.py`), point `app.db` at it via
   `db.configure()`, and truncate `machines CASCADE` before each test. Never point tests at the real DB.

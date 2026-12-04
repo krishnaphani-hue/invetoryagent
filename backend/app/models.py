@@ -27,6 +27,10 @@ class Machine(Base):
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     extra: Mapped[dict | None] = mapped_column(JSONB)
+    # Asset profile, set by a person (PATCH /machines/{id}/profile); NULL = not set. Raises or lowers finding priority.
+    criticality: Mapped[str | None] = mapped_column(Text)  # critical | high | medium | low
+    environment: Mapped[str | None] = mapped_column(Text)  # production | staging | development | test
+    asset_owner: Mapped[str | None] = mapped_column(Text)  # free text: person or team to contact
 
 
 class Snapshot(Base):
@@ -139,6 +143,13 @@ class ThreatMatch(Base):
     has_metasploit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     has_nuclei: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     ai_summary: Mapped[str | None] = mapped_column(Text)
+    # 'name' = the application name matched the CVE's product; 'ai' = only found through an AI-suggested vendor:product.
+    match_source: Mapped[str] = mapped_column(Text, nullable=False, default="name", server_default="name")
+    # How sure the match is: 'high' | 'medium' | 'low' (set by code from the evidence, see threat_intel.confidence_of).
+    confidence: Mapped[str] = mapped_column(Text, nullable=False, default="low", server_default="low")
+    # Installed version against the fixed version: 'below_fixed' | 'at_or_above_fixed' | 'no_fixed_version' | 'unknown'.
+    fix_check: Mapped[str] = mapped_column(Text, nullable=False, default="unknown", server_default="unknown")
+    ati_score: Mapped[float | None] = mapped_column(Float)  # ATI's 0-100 CVE risk score (NULL if ATI is an older version)
     matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     __table_args__ = (
@@ -161,6 +172,44 @@ class CveRange(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class ProductAlias(Base):
+    """Cache of the AI name translator: which NVD vendor:product an installed application name is.
+
+    One row per application name (not per version). vendor/product NULL = the model was asked and could not tell,
+    which is cached too so the application is not asked about again.
+    """
+    __tablename__ = "threat_product_aliases"
+
+    software_name: Mapped[str] = mapped_column(Text, primary_key=True)
+    vendor: Mapped[str | None] = mapped_column(Text)
+    product: Mapped[str | None] = mapped_column(Text)
+    confidence: Mapped[float | None] = mapped_column(Float)
+    model: Mapped[str | None] = mapped_column(Text)
+    resolved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class Enrollment(Base):
+    """One new machine asking for the agent (services/enroll.py): what it reported, what was decided, who approved.
+
+    status: pending (supported, waiting for a person) | approved | rejected | unsupported (no package fits).
+    package_sha256 is the hash of the ZIP at approval time; a download is refused if the rebuilt ZIP differs.
+    """
+    __tablename__ = "enrollments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    hostname: Mapped[str | None] = mapped_column(Text)
+    remote_addr: Mapped[str | None] = mapped_column(Text)
+    facts: Mapped[dict] = mapped_column(JSONB, nullable=False)       # as reported by the bootstrap script
+    plan: Mapped[dict] = mapped_column(JSONB, nullable=False)        # the decision, with notes and the AI's opinion
+    variant: Mapped[str | None] = mapped_column(Text)                # None when unsupported
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    package_sha256: Mapped[str | None] = mapped_column(Text)
+    package_bytes: Mapped[int | None] = mapped_column(Integer)
+    downloads: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+
+
 # Section name (as used in payloads / Excel sheets) -> (model, snapshot count column)
 SECTIONS: dict[str, tuple[type[Base], str]] = {
     "installed_software": (InstalledSoftware, "software_count"),
@@ -168,3 +217,50 @@ SECTIONS: dict[str, tuple[type[Base], str]] = {
     "processes": (Process, "process_count"),
     "services": (Service, "service_count"),
 }
+
+
+REMEDIATION_STATES = ("open", "in_progress", "fixed", "verified", "accepted_risk", "false_positive")
+ACTIVE_STATES = ("open", "in_progress", "fixed")  # still tracked against the rescans
+
+
+class Remediation(Base):
+    """Work item for one finding on one machine: who fixes it, by when, and whether a rescan confirmed it.
+
+    Keyed by machine + application name + CVE (not version): after an upgrade the same item is verified, not recreated.
+    Never deleted; every change is also written to remediation_events.
+    """
+    __tablename__ = "remediations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    machine_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("machines.id", ondelete="CASCADE"), nullable=False)
+    software_name: Mapped[str] = mapped_column(Text, nullable=False)
+    software_version: Mapped[str | None] = mapped_column(Text)  # version when the item was created
+    cve_id: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="open")
+    priority: Mapped[int] = mapped_column(Integer, nullable=False)  # finding risk 0-100 when created
+    sla_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    assignee: Mapped[str | None] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    fixed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))     # a person said "fixed"
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # a rescan confirmed it
+
+    __table_args__ = (
+        UniqueConstraint("machine_id", "software_name", "cve_id", name="uq_remediation_item"),
+        Index("ix_remediations_state", "state"),
+    )
+
+
+class RemediationEvent(Base):
+    """Append-only history of a remediation item."""
+    __tablename__ = "remediation_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    remediation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("remediations.id", ondelete="CASCADE"), nullable=False, index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    actor: Mapped[str] = mapped_column(Text, nullable=False)  # 'user' | 'rescan'
+    event: Mapped[str] = mapped_column(Text, nullable=False)

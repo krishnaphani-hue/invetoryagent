@@ -68,10 +68,12 @@ Edit `config.ini` beside the installed exe, then restart the service. The file i
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ConnectionString` | local `inventory` DB as `agent` | libpq connection string |
+| `ServerUrl` | empty | Set it to send JSON over HTTP to the Asset Inventory Server (`POST /api/v1/inventory`, WinHTTP; `https://` works). No database needed. When set, `ConnectionString` is ignored. |
+| `ApiKey` | empty | Sent as `X-API-Key` (the server's `INGEST_API_KEY`). A wrong key keeps data buffered. |
+| `ConnectionString` | local `inventory` DB as `agent` | libpq connection string (PostgreSQL mode, used when `ServerUrl` is empty) |
 | `IntervalMinutes` | `5` | Minutes between collections (minimum 1) |
 | `CollectInstalledSoftware` | `true` | Set `false` to skip the registry software scan |
-| `BufferDirectory` | `C:\ProgramData\InventoryAgent\buffer` | Where snapshots wait when the database is down |
+| `BufferDirectory` | `C:\ProgramData\InventoryAgent\buffer` | Where snapshots wait when the database or server is down (`.sql` or `.json`) |
 
 Logs are written to `C:\ProgramData\InventoryAgent\agent.log`.
 
@@ -98,7 +100,11 @@ where collected_at = (select max(collected_at) from services) and status = 'Runn
 
 | File | Purpose |
 |---|---|
-| `main.cpp` | The whole agent: collectors, SQL builder, uploader, service and setup code |
+| `core/` | Portable code (UTF-8, no OS calls): config, JSON and SQL payloads, upload with retry and buffer, the loop. Talks to the OS only through `core/platform.h`. |
+| `platform/win/` | Windows layer: `platform_win.cpp` (files, WinHTTP, registry/SCM/IP Helper collectors) and `service_win.cpp` (service, install, setup dialog, `wmain`). Future: `platform/linux`, `platform/macos`. |
+| `platform/linux/` | Linux layer (phase 3): `linux_parse.cpp` (pure text parsers: `/proc/net`, dpkg, apk, rpm, pacman, systemctl; tested on any OS), `platform_linux.cpp` (POSIX calls, socket HTTP client), `main_linux.cpp` (`--once`, `--dry-run`). Build on Linux with `platform/linux/build.sh`. |
+| `tests/core_test.cpp` | Tests of the core with an in-memory fake platform: `testsuild_tests.bat` (or CMake target `core_test`) |
+| `CMakeLists.txt` | CMake build (Windows target + tests); `build.bat` stays the simple way to build on Windows |
 | `build.bat` | MSVC build script |
 | `InventoryAgent.manifest` | Sets the process code page to UTF-8 |
 | `config.ini` | Settings template |
@@ -113,3 +119,20 @@ where collected_at = (select max(collected_at) from services) and status = 'Runn
 - Each cycle stores a full snapshot, so tables grow quickly (about 900 rows per cycle on a typical PC).
 - Processes owned by other accounts hide their path from a non-elevated user. The service runs as LocalSystem and sees them.
 - The Windows `System` process (ports 139, 445, 5985) has no executable, so it has no version.
+
+## Linux (C++ collector, in progress)
+
+Written in `platform/linux/`; the parsers are tested here on Windows, the system-call layer needs a Linux machine to build and run.
+
+```sh
+sudo apt install g++                      # or: dnf install gcc-c++ / apk add g++
+sh platform/linux/build.sh                # runs the parser/core tests, then builds out/linux-<arch>/InventoryAgent
+out/linux-$(uname -m)/InventoryAgent --dry-run | head -c 600     # print the JSON it would send; sends nothing
+sudo out/linux-$(uname -m)/InventoryAgent --dry-run >/dev/null   # as root: every process's sockets and paths
+```
+
+Sources of data (no Python): software from `/var/lib/dpkg/status`, `/lib/apk/db/installed`, `/var/lib/pacman/local`, or `rpm -qa`;
+listening ports from `/proc/net/{tcp,tcp6,udp,udp6}` joined to processes through `/proc/<pid>/fd`; processes from `/proc`;
+services from `systemctl`; identity from `/etc/machine-id`. Upload: plain `http://` with a built-in socket client; `https://`
+through `curl` if installed. Settings: `/etc/inventory-agent/agent.conf` (`ServerUrl`, `ApiKey`, `IntervalMinutes`,
+`CollectInstalledSoftware`, `BufferDirectory`).
