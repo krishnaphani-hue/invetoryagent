@@ -14,7 +14,9 @@ def to_record(c: TiCve) -> dict:
             "cvss_v3_score": c.cvss_v3, "epss_score": c.epss, "is_cisa_kev": c.is_cisa_kev,
             "has_public_poc": c.has_public_poc, "has_nuclei": c.has_nuclei, "has_metasploit": c.has_metasploit,
             "ati_score": c.risk_score, "ai_summary": (c.description or "")[:300] or None,
-            "score_parts": c.score_parts, "exploit_links": c.exploit_links, "sources": c.sources}
+            "score_parts": c.score_parts, "exploit_links": c.exploit_links, "sources": c.sources,
+            # only CISA's catalog knows this CVE: its vendor/product is a broad label, not NVD application data
+            "kev_only": "nvd" not in (c.sources or [])}
 
 
 def upsert(session, cve_id: str, source: str, **fields) -> TiCve:

@@ -350,7 +350,13 @@ def _candidates(client: AtiClient, name: str, publisher: str | None, cache: dict
                 continue  # not this product, or the same product word from an unrelated vendor
             if product_coverage(c.get("affected_product"), name, publisher) < 0.5:
                 continue  # shares one word only ('net' in 'Asp.net_core', 'visual' in 'Visual Basic for Applications')
-            out.append((c, words <= (product | vendor), "name"))
+            strong = words <= (product | vendor)
+            if c.get("kev_only") and not strong:
+                # CISA's KEV names only a broad vendor/product ('microsoft windows'); no NVD application data backs it.
+                # Matching it to every component whose name contains that word ('Windows Desktop Targeting Pack') is
+                # noise, so such a CVE applies only when the application is that product, named in full.
+                continue
+            out.append((c, strong, "name"))
     if alias is not None:
         if lead is None:
             lead = next((t for t in tokens(alias.product) if _useful(t)), None) or norm(alias.product)
@@ -359,7 +365,9 @@ def _candidates(client: AtiClient, name: str, publisher: str | None, cache: dict
             return lead, None
         have = {c["cve_id"] for c, _, _ in out}
         out += [(c, True, "ai") for c in rows
-                if c["cve_id"] not in have and is_alias(c.get("affected_vendor"), c.get("affected_product"), alias)]
+                if c["cve_id"] not in have and is_alias(c.get("affected_vendor"), c.get("affected_product"), alias)
+                # a model's pick of a broad CISA-only label ('microsoft windows') proves little: same rule as above
+                and (not c.get("kev_only") or words <= (set(tokens(c.get("affected_product"))) | set(tokens(c.get("affected_vendor")))))]
     return lead, out
 
 

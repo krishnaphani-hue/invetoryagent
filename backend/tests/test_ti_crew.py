@@ -204,3 +204,25 @@ def test_live_steps_are_exposed_while_running(client, feed_set):
     send(client, M1, "PC-ONE", [ACROBAT])
     crew.run_crew(f, model=None, correlate=lambda: {})
     assert crew._status["live"] and crew._status["live"][0]["step"] == "plan"
+
+
+def test_kev_only_cves_do_not_match_components_that_merely_contain_the_product_word(client):
+    """CISA's catalog labels a CVE 'microsoft windows'. That must not hit 'Windows Desktop Targeting Pack', neither by
+    name nor through an AI-suggested microsoft:windows, while 'adobe acrobat' still hits 'Adobe Acrobat (64-bit)'.
+    A CVE that NVD also describes keeps the normal matching."""
+    from app.services import threat_intel
+    from app.services.product_resolver import Alias
+    with db.SessionLocal() as s:
+        store.upsert(s, "CVE-2026-0100", "kev", vendor="microsoft", product="windows", is_cisa_kev=True)
+        store.upsert(s, "CVE-2026-0002", "kev", vendor="adobe", product="acrobat", is_cisa_kev=True)
+        store.upsert(s, "CVE-2026-0101", "nvd", vendor="microsoft", product="windows")
+        store.upsert(s, "CVE-2026-0102", "kev", vendor="microsoft", product="office", is_cisa_kev=True)
+        s.commit()
+    c = store.LocalTiClient()
+    pack = "Microsoft Windows Desktop Targeting Pack - 8.0.34 (x64)"
+    ids = lambda res: {row["cve_id"] for row, _, _ in res[1]}  # noqa: E731
+    alias = Alias("microsoft", "windows", 0.9)
+    assert ids(threat_intel._candidates(c, "Microsoft Office", "Microsoft Corporation", {})) == {"CVE-2026-0102"}  # the app IS office
+    assert ids(threat_intel._candidates(c, "Office 16 Click-to-Run Extensibility Component", "Microsoft Corporation", {})) == set()
+    assert ids(threat_intel._candidates(c, pack, "Microsoft Corporation", {}, alias)) == {"CVE-2026-0101"}  # KEV-only 0100 is dropped
+    assert ids(threat_intel._candidates(c, "Adobe Acrobat (64-bit)", "Adobe", {})) == {"CVE-2026-0002"}
