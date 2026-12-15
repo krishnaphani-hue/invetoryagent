@@ -76,6 +76,14 @@ class Settings(BaseSettings):
     ai_agent_max_steps: int = 12          # tool-call rounds one specialist may use per question
     ai_agent_max_rows: int = 25           # rows a tool returns to the model
 
+    # Threat-intelligence crew (app/ti): collects CVE facts itself (NVD, CISA KEV, EPSS, exploit hunting) for the products
+    # installed here and feeds the same matcher as ATI. ATI_URL is then optional (used by ati_lookup only if set).
+    ti_max_products: int = 15         # NVD keyword searches per run (NVD is rate limited); the rest wait for the next run
+    ti_product_ttl_days: int = 7      # a product's CVEs are fetched again after this long
+    ti_max_hunt: int = 25             # CVEs checked for public exploits per run (riskiest first)
+    ti_max_classify: int = 20         # reference links the model may label per run
+    ti_poll_minutes: int = 0          # >0 = run the crew automatically this often; 0 = only on demand
+
     frontend_dist: Path = REPO_ROOT / "frontend" / "dist"
 
 

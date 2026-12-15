@@ -295,3 +295,10 @@ export type AiAnswer = {
   answer: string; route: string | null; tools_used: string[]; grounded: boolean; agent: boolean; passages: AiPassage[]
 }
 export const askAssistant = async (question: string) => (await http.post<AiAnswer>('/ai/chat', { question })).data
+
+export type CrewStatus = {
+  running: boolean; cves: number; kev: number
+  last_run: null | { id: number; state: string; started_at: string; finished_at: string | null; steps: { step: string; status: string; detail: string }[] }
+}
+export const getCrewStatus = async () => (await http.get<CrewStatus>('/ai/crew/status')).data
+export const startCrew = async () => (await http.post('/ai/crew/run')).data

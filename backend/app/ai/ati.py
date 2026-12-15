@@ -18,6 +18,7 @@ from app.ai import rag
 from app.config import settings
 from app.models import Machine, ThreatMatch
 from app.services.threat_intel import AtiClient
+from app.ti.store import LocalTiClient
 
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
 KEEP = ("cve_id", "affected_vendor", "affected_product", "severity", "cvss_v3_score", "epss_score", "is_cisa_kev",
@@ -27,9 +28,11 @@ KEEP = ("cve_id", "affected_vendor", "affected_product", "severity", "cvss_v3_sc
 client_factory: Callable[[], AtiClient] | None = None
 
 
-def _client() -> AtiClient:
+def _client():
     if client_factory:
         return client_factory()
+    if not settings.ati_url:
+        return LocalTiClient()  # the crew's own CVE store (app/ti)
     return AtiClient(settings.ati_url, timeout=min(settings.ati_timeout_seconds, 15))
 
 
@@ -51,15 +54,13 @@ def _exposure_here(cve_id: str) -> dict:
 
 @tool
 def ati_lookup(query: str) -> str:
-    """Ask the Advanced-Threat-Intelligence service. Give a CVE id (CVE-2024-1234) for its record: severity, CVSS,
+    """Ask the threat-intelligence store (ATI when ATI_URL is set, otherwise this server's own crew data). Give a CVE id (CVE-2024-1234) for its record: severity, CVSS,
     EPSS exploit probability, CISA KEV, public exploits, plus how our own findings relate. Give a product or
     vendor word (chrome, openssl) to list its highest-CVSS CVEs. If ATI is unreachable, says so and returns
     earlier ATI records found by meaning (cache)."""
     query = (query or "").strip()
     if not query:
         return json.dumps({"error": "give a CVE id or a product/vendor word"})
-    if not settings.ati_url and client_factory is None:
-        return json.dumps({"ati": "not configured", "cached": rag.search(query, k=5, kind="ati")})
     cve = CVE_RE.search(query)
     try:
         c = _client()

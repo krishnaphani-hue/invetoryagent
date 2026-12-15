@@ -37,3 +37,21 @@ def rebuild_index(owner_id=Depends(get_current_owner)):
 def search(q: str, kind: str | None = None, owner_id=Depends(get_current_owner)):
     """Raw RAG retrieval (no model): the passages an agent would see."""
     return rag.search(q, k=8, kind=kind)
+
+
+# ---------------------------------------------------------------- threat-intelligence crew (app/ti)
+
+from app.ti import crew  # noqa: E402
+
+
+@router.post("/crew/run", status_code=202)
+def crew_run(owner_id=Depends(get_current_owner)):
+    """Start the crew in the background: feeds -> exploit hunt -> score -> match against installed software."""
+    if not crew.start_in_background():
+        raise HTTPException(status_code=409, detail="The crew is already running.")
+    return {"started": True}
+
+
+@router.get("/crew/status")
+def crew_status(owner_id=Depends(get_current_owner)):
+    return crew.status()

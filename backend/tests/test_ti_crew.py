@@ -1,0 +1,138 @@
+"""Threat-intelligence crew (app/ti): feeds are httpx MockTransports, the model is scripted. No network."""
+import httpx
+import pytest
+from sqlalchemy import select
+
+from app import db
+from app.models import TiCve, TiProduct, TiRun
+from app.ti import crew, feeds, scoring, store
+from tests.test_ai_agents import FakeToolModel
+from tests.test_threat_intel import ACROBAT, CHROME, M1, send
+
+NVD = {"vulnerabilities": [
+    {"cve": {"id": "CVE-2026-0001", "published": "2026-01-02T00:00:00.000Z",
+             "descriptions": [{"lang": "en", "value": "Use-after-free in Acrobat."}],
+             "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 9.8, "baseSeverity": "CRITICAL"}}]},
+             "configurations": [{"nodes": [{"cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:adobe:acrobat_reader:*:*:*:*:*:*:*:*"}]}]}],
+             "references": [{"url": "https://github.com/x/poc-0001", "tags": []}, {"url": "https://adobe.com/fix", "tags": ["Vendor Advisory"]}]}},
+    {"cve": {"id": "CVE-2026-0002", "descriptions": [{"lang": "en", "value": "Other."}],
+             "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 5.0, "baseSeverity": "MEDIUM"}}]},
+             "configurations": [{"nodes": [{"cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:adobe:acrobat:*:*:*:*:*:*:*:*"}]}]}],
+             "references": [{"url": "https://example.com/x", "tags": ["Exploit"]}]}},
+]}
+KEV = {"vulnerabilities": [{"cveID": "CVE-2026-0001", "vendorProject": "Adobe", "product": "Acrobat", "dateAdded": "2026-02-01",
+                            "shortDescription": "KEV text"},
+                           {"cveID": "CVE-2025-1111", "vendorProject": "Zed Corp", "product": "Thing", "dateAdded": "2025-05-05"}]}
+
+
+def handler(state):
+    def h(req: httpx.Request) -> httpx.Response:
+        u = str(req.url)
+        state.setdefault("urls", []).append(u)
+        if state.get("down") and "nvd.test" in u:
+            return httpx.Response(503)
+        if "nvd.test" in u:
+            return httpx.Response(200, json=NVD)
+        if "kev.test" in u:
+            return httpx.Response(200, json=KEV)
+        if "epss.test" in u:
+            return httpx.Response(200, json={"data": [{"cve": "CVE-2026-0001", "epss": "0.5"}]})
+        if "nuclei-templates" in u:
+            return httpx.Response(200 if "CVE-2026-0001" in u else 404)
+        if "trickest" in u:
+            return httpx.Response(200, text="- https://github.com/a/poc-1\n- https://github.com/a/poc-2") if "CVE-2026-0001" in u else httpx.Response(404)
+        return httpx.Response(404)
+    return h
+
+
+@pytest.fixture
+def feed_set(monkeypatch):
+    state = {}
+    t = httpx.MockTransport(handler(state))
+    monkeypatch.setattr("app.config.settings.nvd_url", "https://nvd.test/cves")
+    f = crew.Feeds(nvd=feeds.NvdFeed(transport=t, min_interval=0), kev=feeds.KevFeed(t, "https://kev.test/k.json"),
+                   epss=feeds.EpssFeed(t, "https://epss.test/e"), hunter=feeds.ExploitHunter(t))
+    return f, state
+
+
+def test_score_is_transparent_and_kev_has_a_floor():
+    p = scoring.parts({"cvss_v3": 10, "epss": 1.0, "has_public_poc": True, "has_nuclei": True, "has_metasploit": True})
+    assert p == {"cvss": 20.0, "epss": 40.0, "exploit": 25.0, "kev": 0.0}
+    assert scoring.score({"cvss_v3": 2.0, "is_cisa_kev": True}) == 85.0
+    assert scoring.score({"cvss_v3": None}) == 0.0
+
+
+def test_parse_nvd_takes_vendor_product_from_cpe():
+    c = feeds.parse_nvd(NVD)[0]
+    assert (c["vendor"], c["product"], c["cvss_v3"], c["severity"]) == ("adobe", "acrobat_reader", 9.8, "Critical")
+    assert feeds.is_poc_host("https://github.com/a/b") and not feeds.is_poc_host("https://evilgithub.com/a")
+
+
+def test_parse_label_needs_one_clear_label():
+    assert crew.parse_label("POC") == "POC" and crew.parse_label("vendor-fix") == "VENDOR_FIX"
+    assert crew.parse_label("POC or INFO?") == "INFO" and crew.parse_label("") == "INFO"
+
+
+def test_full_run_collects_hunts_scores_and_matches(client, feed_set):
+    f, state = feed_set
+    send(client, M1, "PC-ONE", [ACROBAT, CHROME])
+    res = crew.run_crew(f, model=FakeToolModel(script=["POC"]), correlate=lambda: {"fake": "matcher"})
+    assert res["state"] == "done", res
+    steps = {s["step"]: s for s in res["steps"]}
+    assert steps["kev"]["detail"].startswith("2 known-exploited")
+    with db.SessionLocal() as s:
+        c = s.get(TiCve, "CVE-2026-0001")
+        assert c.vendor == "adobe" and c.product == "acrobat_reader"   # NVD's spelling beat KEV's
+        assert c.is_cisa_kev and c.epss == 0.5 and c.has_nuclei and c.has_public_poc
+        assert c.risk_score == 85.0 or c.risk_score > 85.0
+        assert s.get(TiCve, "CVE-2026-0002").has_public_poc       # NVD 'Exploit' tag
+        assert s.get(TiCve, "CVE-2025-1111").is_cisa_kev
+        assert s.scalars(select(TiProduct)).all()
+        assert s.scalars(select(TiRun)).one().state == "done"
+
+
+def test_failed_feed_is_recorded_and_the_run_continues(client, feed_set):
+    f, state = feed_set
+    state["down"] = True
+    send(client, M1, "PC-ONE", [ACROBAT])
+    res = crew.run_crew(f, model=None, correlate=lambda: {})
+    steps = {s["step"]: s["status"] for s in res["steps"]}
+    assert steps["kev"] == "ok" and steps["classify"] == "skipped"
+    assert "stopped after 0" in next(s["detail"] for s in res["steps"] if s["step"] == "collect")
+    assert res["state"] == "done"
+
+
+def test_second_run_skips_fresh_products(client, feed_set):
+    f, state = feed_set
+    send(client, M1, "PC-ONE", [ACROBAT])
+    crew.run_crew(f, model=None, correlate=lambda: {})
+    n = sum("nvd.test" in u for u in state["urls"])
+    res = crew.run_crew(f, model=None, correlate=lambda: {})
+    assert sum("nvd.test" in u for u in state["urls"]) == n
+    assert "0 products to fetch" in next(s["detail"] for s in res["steps"] if s["step"] == "plan")
+
+
+def test_local_client_feeds_the_real_matcher(client, feed_set):
+    from app.services import threat_intel
+    f, state = feed_set
+    send(client, M1, "PC-ONE", [ACROBAT])
+    crew.run_crew(f, model=None, correlate=lambda: {})
+    rec = store.LocalTiClient().cve_detail("cve-2026-0001")
+    assert rec["ati_score"] >= 85 and rec["is_cisa_kev"]
+    assert [r["cve_id"] for r in store.LocalTiClient().search_cves("acrobat")][0] == "CVE-2026-0001"
+
+
+def test_crew_end_to_end_with_the_real_matcher(client, feed_set):
+    """No ATI anywhere: crew data -> LocalTiClient -> the real matcher -> a confirmed finding on the machine."""
+    from tests.test_threat_intel import FakeServers, findings
+    f, state = feed_set
+    f.nvd_ranges = FakeServers().nvd()
+    send(client, M1, "PC-ONE", [ACROBAT])
+    res = crew.run_crew(f, model=None)
+    assert {s["step"]: s["status"] for s in res["steps"]}["correlate"] == "ok", res
+    hit = [i for i in findings(client, status="vulnerable") if i["cve_id"] == "CVE-2026-0001"]
+    assert hit and hit[0]["hostname"] == "PC-ONE" and hit[0]["is_cisa_kev"] and hit[0]["ati_score"] >= 85
+
+
+def test_crew_endpoints(client, feed_set):
+    assert client.get("/api/v1/ai/crew/status").json()["cves"] == 0

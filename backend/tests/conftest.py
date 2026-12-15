@@ -29,7 +29,7 @@ def _test_database():
     url = _test_url()
     cfg = Config(str(BACKEND / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", url)
+    cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))  # configparser treats % specially
     command.upgrade(cfg, "head")
     db.configure(url)
     yield
@@ -38,7 +38,7 @@ def _test_database():
 @pytest.fixture(autouse=True)
 def _clean():
     with db.engine.begin() as conn:
-        conn.execute(text("TRUNCATE machines, threat_matches, threat_cve_ranges, threat_product_aliases, enrollments RESTART IDENTITY CASCADE"))
+        conn.execute(text("TRUNCATE machines, threat_matches, threat_cve_ranges, threat_product_aliases, enrollments, ti_cves, ti_products, ti_runs RESTART IDENTITY CASCADE"))
     yield
 
 

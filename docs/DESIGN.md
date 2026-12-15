@@ -679,12 +679,26 @@ earlier records matching the question instead of failing. ATI gives risk data on
 The deterministic matcher, scan, ingest and remediation verification are NOT replaced: agents read and
 explain, they never write or decide a status (see the rules for the AI features above).
 
+### 5.10 Threat-intelligence crew (replaces the separate ATI app)
+
+`backend/app/ti` is a LangGraph pipeline designed from ATI's documented flow (feeds, exploit hunting, link classification,
+risk score, asset correlation) and written from scratch; no ATI code is copied. It is inventory-driven: it fetches CVEs only
+for the products installed here. Steps: `plan` (stale installed products, most machines first) -> `kev` (CISA) -> `collect`
+(NVD keyword search; vendor:product from NVD's CPE data) -> `epss` (FIRST) -> `hunt` (Nuclei templates, Trickest PoC lists)
+-> `classify` (optional model labels reference links POC / VENDOR_FIX / INFO; counted only for known exploit-hosting sites)
+-> `score` (transparent 0-100, `ti/scoring.py`) -> `correlate` (the existing `run_scan` over `LocalTiClient`, so NVD version
+ranges still decide vulnerable / review / ruled out). Tables `ti_cves`, `ti_products`, `ti_runs` (migration 0007). A failed
+step is logged and the rest still runs. `POST /ai/crew/run`, `GET /ai/crew/status`; `TI_*` settings in `.env.example`.
+`ATI_URL` is now optional: `ati_lookup` and the matcher use the crew's own data when it is empty. Not ported from ATI: OSINT
+streams, ransomware feeds, IoC feeds, Metasploit module search, deep link crawling, webhooks and PDF/HTML briefings.
+
 ## 6. API
 
 Base path `/api/v1`. Interactive documentation is at `/api/docs` (Swagger), and the schema at `/api/openapi.json`.
 
 | Method | Path | Purpose |
 |---|---|---|
+| POST | `/ai/crew/run` | Start the threat-intelligence crew (202); `GET /ai/crew/status` shows steps and totals. |
 | POST | `/ai/chat` | Ask the agent team a question (`{question}`); `GET /ai/status`, `GET /ai/search?q=`, `POST /ai/index/rebuild`. |
 | POST | `/inventory` | Agent delivery: one object or a list. Requires `X-API-Key` if `INGEST_API_KEY` is set. |
 | POST | `/uploads` | Excel upload (multipart field `file`) |

@@ -264,3 +264,46 @@ class RemediationEvent(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     actor: Mapped[str] = mapped_column(Text, nullable=False)  # 'user' | 'rescan'
     event: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class TiCve(Base):
+    """One CVE as the threat-intelligence crew knows it (merged from NVD, CISA KEV, EPSS and the exploit hunter)."""
+    __tablename__ = "ti_cves"
+
+    cve_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    vendor: Mapped[str | None] = mapped_column(Text)
+    product: Mapped[str | None] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    published: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cvss_v3: Mapped[float | None] = mapped_column(Float)
+    severity: Mapped[str | None] = mapped_column(Text)
+    epss: Mapped[float | None] = mapped_column(Float)
+    is_cisa_kev: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    kev_added: Mapped[str | None] = mapped_column(Text)
+    has_public_poc: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    has_nuclei: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    has_metasploit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    exploit_links: Mapped[list | None] = mapped_column(JSONB)
+    risk_score: Mapped[float | None] = mapped_column(Float)
+    score_parts: Mapped[dict | None] = mapped_column(JSONB)
+    sources: Mapped[list | None] = mapped_column(JSONB)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class TiProduct(Base):
+    """A search term the collector already asked NVD about, and when (so each run only fetches what is stale)."""
+    __tablename__ = "ti_products"
+
+    term: Mapped[str] = mapped_column(Text, primary_key=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    cve_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class TiRun(Base):
+    __tablename__ = "ti_runs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state: Mapped[str] = mapped_column(Text, nullable=False)  # running | done | failed
+    steps: Mapped[list | None] = mapped_column(JSONB)
