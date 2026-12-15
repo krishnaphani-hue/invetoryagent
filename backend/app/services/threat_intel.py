@@ -38,7 +38,7 @@ from starlette.concurrency import run_in_threadpool
 from app import db
 from app.config import settings
 from app.models import CveRange, InstalledSoftware, ThreatMatch
-from app.services import product_resolver
+from app.services import os_packages, product_resolver
 from app.services.product_resolver import Alias, norm
 from app.services.queries import current_snapshot_ids
 
@@ -210,7 +210,7 @@ def is_bounded(r: dict) -> bool:
 
 
 def judge(installed: str | None, ranges: list[dict], lead: str, publisher: str | None, words: set[str],
-          alias: Alias | None = None) -> dict:
+          alias: Alias | None = None, os_pkg: "os_packages.OsPackage | None" = None) -> dict:
     """Compare an installed version with the NVD ranges that belong to this product.
 
     Returns {"verdict": 'in' | 'out' | 'unknown', "range": text, "fixed": version | None, "why": text}.
@@ -218,7 +218,8 @@ def judge(installed: str | None, ranges: list[dict], lead: str, publisher: str |
     have = parse_version(installed)
     mine = [r for r in ranges
             if (lead in set(tokens(r["product"])) and vendor_agrees(set(tokens(r["vendor"])), lead, publisher, words))
-            or is_alias(r["vendor"], r["product"], alias)]
+            or is_alias(r["vendor"], r["product"], alias)
+            or (os_pkg is not None and os_packages.row_is_product(os_pkg, r["vendor"], r["product"]))]
     if not ranges:
         return {"verdict": "unknown", "range": None, "fixed": None, "why": "NVD has no product data for this CVE yet"}
     if not mine:
@@ -335,6 +336,19 @@ def _candidates(client: AtiClient, name: str, publisher: str | None, cache: dict
     The list is None when an ATI search failed: the caller then keeps the application's earlier findings
     instead of replacing them with nothing.
     """
+    pkg = os_packages.identify(name)
+    if pkg is not None:
+        # A distribution package: the CVEs of its upstream product apply (source 'os'), and the name path is skipped
+        # ('linux' or 'curl' alone would match unrelated products).
+        found: dict[str, dict] = {}
+        for term in (pkg.product, *sorted(pkg.names - {pkg.product})):
+            rows = _search(client, term, cache)
+            if rows is None:
+                return pkg.product, None
+            for c in rows:
+                if os_packages.row_is_product(pkg, c.get("affected_vendor"), c.get("affected_product")):
+                    found.setdefault(c["cve_id"], c)
+        return pkg.product, [(c, True, "os") for c in found.values()]
     lead = lead_token(name, publisher)
     if lead is None and alias is None:
         return None
@@ -345,6 +359,8 @@ def _candidates(client: AtiClient, name: str, publisher: str | None, cache: dict
         if rows is None:
             return lead, None
         for c in rows:
+            if os_packages.is_kernel_row(c.get("affected_vendor"), c.get("affected_product")):
+                continue  # kernel CVEs belong to kernel packages (matched above), not to anything named 'linux-...'
             product, vendor = set(tokens(c.get("affected_product"))), set(tokens(c.get("affected_vendor")))
             if lead not in product or not vendor_agrees(vendor, lead, publisher, words):
                 continue  # not this product, or the same product word from an unrelated vendor
@@ -444,12 +460,14 @@ def fix_check_of(installed: str | None, fixed: str | None) -> str:
 
 
 def _decide(version: str | None, rng: CveRange | None, lead: str, publisher: str | None, words: set[str],
-            strong: bool, source: str = "name", alias: Alias | None = None) -> tuple[str, str, str | None, str | None]:
+            strong: bool, source: str = "name", alias: Alias | None = None,
+            os_pkg: "os_packages.OsPackage | None" = None) -> tuple[str, str, str | None, str | None]:
     """(status, reason, range text, fixed version)."""
     if rng is None:
         return "review", ("Affected versions not fetched from NVD yet (lookups are limited per scan); "
                           "they will be checked on a later scan."), None, None
-    j = judge(version, rng.ranges, lead, publisher, words, alias if source == "ai" else None)
+    j = judge(version, rng.ranges, lead, publisher, words, alias if source == "ai" else None,
+              os_pkg if source == "os" else None)
     if j["verdict"] == "unknown" and j.get("not_listed") and not strong:
         # Only part of the name matched AND NVD names other products for this CVE, none of them this application:
         # that is evidence of a look-alike, not a gap in the data (no NVD data at all stays 'review').
@@ -459,6 +477,13 @@ def _decide(version: str | None, rng: CveRange | None, lead: str, publisher: str
         return "review", f"Product matches but the version cannot be checked: {j['why']}.", j["range"], None
     if j["verdict"] == "out":
         return "ruled_out", f"Installed {version} is outside every affected range NVD lists ({j['range']}).", j["range"], None
+    if source == "os":
+        # A distribution backports fixes without changing the upstream version: NVD's upstream range cannot confirm it.
+        fixed = f" Upstream fixed in {j['fixed']}." if j["fixed"] else ""
+        return "review", (f"Distribution package: upstream version {version} is inside the affected range {j['range']} "
+                          f"(NVD).{fixed} The distribution backports fixes without changing the upstream version, so "
+                          "this may already be patched. Check the vendor's security notice (Ubuntu USN / Debian "
+                          "tracker) for this exact package version."), j["range"], j["fixed"]
     if source == "ai":
         # A suggestion from a language model never makes a finding "vulnerable" on its own: a person confirms it.
         fixed = f" Fixed in {j['fixed']}." if j["fixed"] else ""
@@ -572,9 +597,13 @@ def run_scan(client: AtiClient | None = None, max_lookups: int | None = None, nv
                 if key in seen:
                     continue
                 seen.add(key)
-                eff_version, v_note = effective_version(name, version)
+                pkg = os_packages.identify(name) if source == "os" else None
+                if pkg is not None:
+                    eff_version, v_note = os_packages.upstream_version(version), None
+                else:
+                    eff_version, v_note = effective_version(name, version)
                 st, reason, rng_text, fixed = _decide(eff_version, ranges.get(c["cve_id"]), lead, publisher,
-                                                      set(name_tokens(name)), strong, source, aliases.get(name))
+                                                      set(name_tokens(name)), strong, source, aliases.get(name), pkg)
                 if v_note:
                     reason = f"{reason} {v_note}"
                 debian = is_debian_version(version)

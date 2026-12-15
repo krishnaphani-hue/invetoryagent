@@ -14,6 +14,7 @@ KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulner
 EPSS_URL = "https://api.first.org/data/v1/epss"
 NUCLEI_RAW = "https://raw.githubusercontent.com/projectdiscovery/nuclei-templates/main/http/cves/{year}/{cve}.yaml"
 TRICKEST_RAW = "https://raw.githubusercontent.com/trickest/cve/main/{year}/{cve}.md"
+KERNEL_CPE = "cpe:2.3:o:linux:linux_kernel"   # operating-system part: the only non-application CPE the crew keeps
 CPE_RE = re.compile(r"^cpe:2\.3:[aoh]:([^:]+):([^:]+):")
 POC_HOSTS = ("github.com", "gitlab.com", "exploit-db.com", "packetstormsecurity.com", "gist.github.com")
 
@@ -44,7 +45,8 @@ def parse_nvd(data: dict) -> list[dict]:
             for node in cfg.get("nodes", []):
                 for m in node.get("cpeMatch", []):
                     mm = CPE_RE.match(m.get("criteria", ""))
-                    if m.get("vulnerable") and mm and m["criteria"].startswith("cpe:2.3:a:"):
+                    if m.get("vulnerable") and mm and (m["criteria"].startswith("cpe:2.3:a:")
+                                                        or m["criteria"].startswith(KERNEL_CPE + ":")):
                         vendor, product = mm.group(1), mm.group(2)
                         break
                 if product:
@@ -76,6 +78,24 @@ class NvdFeed:
             time.sleep(wait)
         try:
             r = self._http.get(settings.nvd_url, params={"keywordSearch": keyword, "resultsPerPage": min(limit, 500)})
+        finally:
+            self._last = time.monotonic()
+        if r.status_code in (403, 429):
+            raise httpx.HTTPStatusError("NVD rate limit", request=r.request, response=r)
+        r.raise_for_status()
+        return parse_nvd(r.json())
+
+
+    def search_cpe(self, virtual_match: str, severity: str | None = None, limit: int = 200) -> list[dict]:
+        """CVEs whose affected configuration matches a CPE prefix (for products whose name is not searchable by keyword)."""
+        wait = self._last + self._gap - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        params = {"virtualMatchString": virtual_match, "resultsPerPage": min(limit, 500)}
+        if severity:
+            params["cvssV3Severity"] = severity
+        try:
+            r = self._http.get(settings.nvd_url, params=params)
         finally:
             self._last = time.monotonic()
         if r.status_code in (403, 429):

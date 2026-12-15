@@ -226,3 +226,57 @@ def test_kev_only_cves_do_not_match_components_that_merely_contain_the_product_w
     assert ids(threat_intel._candidates(c, "Office 16 Click-to-Run Extensibility Component", "Microsoft Corporation", {})) == set()
     assert ids(threat_intel._candidates(c, pack, "Microsoft Corporation", {}, alias)) == {"CVE-2026-0101"}  # KEV-only 0100 is dropped
     assert ids(threat_intel._candidates(c, "Adobe Acrobat (64-bit)", "Adobe", {})) == {"CVE-2026-0002"}
+
+
+# ---------------------------------------------------------------- OS packages and the Linux kernel
+
+def test_os_package_table_and_upstream_versions():
+    from app.services import os_packages as o
+    assert o.identify("linux-image-6.8.0-45-generic").product == "linux_kernel"
+    assert o.identify("libssl3").product == "openssl" and o.identify("firefox") is None
+    assert o.identify("linux-libc-dev") is None and o.identify("linux-headers-6.8.0-45") is None
+    assert o.upstream_version("1:3.0.13-0ubuntu3.4") == "3.0.13" and o.upstream_version("6.8.0-45.45~24.04.1") == "6.8.0"
+    pkg = o.identify("linux-image-6.8.0-45-generic")
+    assert o.row_is_product(pkg, "linux", "linux_kernel") and o.row_is_product(pkg, "Linux", "Kernel")   # NVD's and CISA's spelling
+    assert not o.row_is_product(pkg, "linux", "lynx") and not o.row_is_product(pkg, "microsoft", "kernel")
+
+
+def test_kernel_package_matches_kernel_cves_but_never_confirms_them(client):
+    """Kernel package -> upstream linux kernel CVEs (NVD's and CISA's spelling). Inside a range = review (distros
+    backport fixes), outside = ruled out, and other 'linux' packages are not mistaken for the kernel."""
+    from app.services import threat_intel
+    from tests import test_threat_intel as tt
+    kernel_cpe = lambda **b: {"vulnerable": True, "criteria": "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*", **b}  # noqa: E731
+    tt.NVD["CVE-2026-0200"] = [kernel_cpe(versionStartIncluding="6.1", versionEndExcluding="6.8.5")]
+    tt.NVD["CVE-2026-0201"] = [kernel_cpe(versionStartIncluding="6.9", versionEndExcluding="6.10")]
+    try:
+        with db.SessionLocal() as s:
+            store.upsert(s, "CVE-2026-0200", "kev", vendor="linux", product="kernel", is_cisa_kev=True)   # CISA's spelling
+            store.upsert(s, "CVE-2026-0201", "nvd", vendor="linux", product="linux_kernel", cvss_v3=9.8)
+            store.upsert(s, "CVE-2026-0202", "nvd", vendor="linux", product="lynx")
+            s.commit()
+        pkgs = [{"name": "linux-image-6.8.0-45-generic", "version": "6.8.0-45.45~24.04.1", "publisher": "Ubuntu"},
+                {"name": "linux-libc-dev", "version": "6.8.0-45.45", "publisher": "Ubuntu"}]
+        send(client, M1, "PC-ONE", pkgs)
+        res = threat_intel.run_scan(store.LocalTiClient(), nvd=tt.FakeServers().nvd())
+        got = {(f["software_name"], f["cve_id"]): f for f in tt.findings(client, status="all")}
+        hit = got[("linux-image-6.8.0-45-generic", "CVE-2026-0200")]
+        assert hit["status"] == "review" and "Distribution package" in hit["reason"] and "6.8.0" in hit["reason"]
+        assert got[("linux-image-6.8.0-45-generic", "CVE-2026-0201")]["status"] == "ruled_out"
+        assert not [k for k in got if k[0] == "linux-libc-dev" or k[1] == "CVE-2026-0202"]
+        assert res["vulnerable"] == 0
+    finally:
+        tt.NVD.pop("CVE-2026-0200", None)
+        tt.NVD.pop("CVE-2026-0201", None)
+
+
+def test_crew_collects_kernel_cves_by_cpe_and_openssl_by_its_upstream_name(client, feed_set):
+    f, state = feed_set
+    send(client, M1, "PC-ONE", [{"name": "linux-image-6.8.0-45-generic", "version": "6.8.0-45.45", "publisher": "Ubuntu"},
+                                {"name": "libssl3", "version": "3.0.13-0ubuntu3", "publisher": "Ubuntu"}])
+    res = crew.run_crew(f, model=None, correlate=lambda: {})
+    plan = next(s["detail"] for s in res["steps"] if s["step"] == "plan")
+    assert "Linux kernel CVEs too" in plan
+    urls = " ".join(state["urls"])
+    assert "virtualMatchString=cpe%3A2.3%3Ao%3Alinux%3Alinux_kernel" in urls and "cvssV3Severity=CRITICAL" in urls
+    assert "keywordSearch=openssl" in urls and "libssl3" not in urls

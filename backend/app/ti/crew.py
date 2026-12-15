@@ -32,18 +32,20 @@ from app import db
 from app.ai.llm import get_chat_model, model_configured
 from app.config import settings
 from app.models import InstalledSoftware, TiCve, TiOsint, TiProduct, TiRun
-from app.services import threat_intel
+from app.services import os_packages, threat_intel
 from app.services.queries import current_snapshot_ids
 from app.ti import feeds, scoring, store
 
 log = logging.getLogger("uvicorn.error.ti_crew")
 LABELS = ("POC", "VENDOR_FIX", "INFO")
+KERNEL_TERM = "cpe:linux_kernel"
 _run_lock = threading.Lock()
 _status: dict = {"running": False, "last": None, "live": []}
 
 
 class CrewState(TypedDict, total=False):
     terms: list[str]
+    kernel: bool        # collect the Linux kernel by CPE too
     touched: list[str]
     refs: dict          # cve_id -> reference urls not yet classified (in memory only)
     steps: list[dict]
@@ -110,12 +112,19 @@ def build_crew(f: Feeds, model=None, correlate: Callable | None = None):
                              .group_by(InstalledSoftware.name)).all()
             fresh = {t for t in s.scalars(select(TiProduct.term).where(TiProduct.fetched_at > ttl))}
         weight: dict[str, int] = {}
+        kernel = False
         for name, publisher, machines in rows:
-            lead = threat_intel.lead_token(name, publisher)
+            pkg = os_packages.identify(name)   # 'libssl3' is searched as 'openssl', the kernel by CPE (below)
+            if pkg is not None and pkg.product == "linux_kernel":
+                kernel = True
+                continue
+            lead = pkg.product if pkg is not None else threat_intel.lead_token(name, publisher)
             if lead and lead not in fresh:
                 weight[lead] = weight.get(lead, 0) + machines
         terms = [t for t, _ in sorted(weight.items(), key=lambda kv: (-kv[1], kv[0]))][: settings.ti_max_products]
-        return f"{len(terms)} products to fetch ({len(weight)} stale, {len(fresh)} fresh)", {"terms": terms}
+        kernel = kernel and KERNEL_TERM not in fresh
+        return (f"{len(terms)} products to fetch ({len(weight)} stale, {len(fresh)} fresh)"
+                + ("; Linux kernel CVEs too" if kernel else ""), {"terms": terms, "kernel": kernel})
 
     @guarded("kev")
     def kev(state):
@@ -133,8 +142,11 @@ def build_crew(f: Feeds, model=None, correlate: Callable | None = None):
         touched, refs, n = list(state.get("touched") or []), {}, 0
         done = []
         try:
-            for term in state.get("terms") or []:
-                found = f.nvd.search(term)
+            jobs = [(t, lambda t=t: f.nvd.search(t)) for t in state.get("terms") or []]
+            if state.get("kernel"):  # critical Linux kernel CVEs (CISA's kernel entries already came with the KEV step)
+                jobs.append((KERNEL_TERM, lambda: f.nvd.search_cpe(feeds.KERNEL_CPE, severity="CRITICAL")))
+            for term, fetch in jobs:
+                found = fetch()
                 with db.SessionLocal() as s:
                     for c in found:
                         tagged = any("Exploit" in r["tags"] for r in c["refs"])
@@ -152,7 +164,7 @@ def build_crew(f: Feeds, model=None, correlate: Callable | None = None):
                 n += len(found)
                 done.append(term)
         except httpx.HTTPError as e:
-            return f"stopped after {len(done)} of {len(state.get('terms') or [])} products ({type(e).__name__}); rest next run", \
+            return f"stopped after {len(done)} of {len(jobs)} products ({type(e).__name__}); rest next run", \
                 {"touched": touched, "refs": refs}
         return f"{n} CVEs for {len(done)} products", {"touched": touched, "refs": refs}
 
