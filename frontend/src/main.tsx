@@ -17,16 +17,29 @@ function readMode(): 'light' | 'dark' {
     const saved = localStorage.getItem('theme-mode')
     if (saved === 'light' || saved === 'dark') return saved
   } catch { /* storage unavailable */ }
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  return 'dark' // ATI's Command Center look is dark first
 }
 
 function Root() {
   const [mode, setMode] = useState<'light' | 'dark'>(readMode)
   const theme = useMemo(
     () => createTheme({
-      palette: { mode, primary: { main: '#1565c0' }, background: mode === 'light' ? { default: '#f4f6f9' } : {} },
+      palette: mode === 'dark'
+        ? {
+            mode, primary: { main: '#00f0ff', contrastText: '#04121a' }, secondary: { main: '#a855f7' },
+            error: { main: '#ff0055' }, warning: { main: '#f59e0b' }, success: { main: '#10b981' }, info: { main: '#38bdf8' },
+            background: { default: '#080c14', paper: '#0e1626' }, divider: '#1e293b',
+            text: { primary: '#f8fafc', secondary: '#94a3b8', disabled: '#64748b' },
+          }
+        : { mode, primary: { main: '#1565c0' }, background: { default: '#f4f6f9' } },
       shape: { borderRadius: 10 },
-      components: { MuiCard: { defaultProps: { variant: 'outlined' } }, MuiPaper: { defaultProps: { variant: 'outlined' } } },
+      typography: { fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" },
+      components: {
+        MuiCard: { defaultProps: { variant: 'outlined' }, styleOverrides: { root: { backgroundImage: 'none' } } },
+        MuiPaper: { defaultProps: { variant: 'outlined' }, styleOverrides: { root: { backgroundImage: 'none' } } },
+        MuiTableCell: { styleOverrides: { head: { textTransform: 'uppercase', fontSize: 11, letterSpacing: 0.8, fontWeight: 700 } } },
+        MuiCssBaseline: { styleOverrides: { ':root': { '--font-mono': "'JetBrains Mono', 'Cascadia Mono', 'Courier New', monospace" } } },
+      },
     }),
     [mode],
   )

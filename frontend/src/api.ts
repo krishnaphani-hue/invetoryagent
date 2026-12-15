@@ -298,7 +298,24 @@ export const askAssistant = async (question: string) => (await http.post<AiAnswe
 
 export type CrewStatus = {
   running: boolean; cves: number; kev: number
+  critical: number; pocs: number
   last_run: null | { id: number; state: string; started_at: string; finished_at: string | null; steps: { step: string; status: string; detail: string }[] }
 }
 export const getCrewStatus = async () => (await http.get<CrewStatus>('/ai/crew/status')).data
 export const startCrew = async () => (await http.post('/ai/crew/run')).data
+
+export type CrewCve = {
+  cve_id: string; affected_vendor: string | null; affected_product: string | null; severity: string | null
+  cvss_v3_score: number | null; epss_score: number | null; is_cisa_kev: boolean; has_public_poc: boolean
+  has_nuclei: boolean; has_metasploit: boolean; ati_score: number | null; ai_summary: string | null
+  published: string | null; description: string
+}
+export type CveFilters = { q: string; severity: string; kev_only: boolean; poc_only: boolean; sort: string; offset: number }
+export const useCrewCves = (f: CveFilters, limit = 25) =>
+  useQuery({
+    queryKey: ['crew-cves', f, limit],
+    queryFn: () => get<{ total: number; items: CrewCve[] }>('/ai/crew/cves', { ...f, limit }),
+    placeholderData: keepPreviousData,
+  })
+export const useCrewStatus = () =>
+  useQuery({ queryKey: ['crew'], queryFn: getCrewStatus, refetchInterval: (q) => (q.state.data?.running ? 3000 : 30000) })

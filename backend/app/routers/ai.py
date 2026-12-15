@@ -55,3 +55,34 @@ def crew_run(owner_id=Depends(get_current_owner)):
 @router.get("/crew/status")
 def crew_status(owner_id=Depends(get_current_owner)):
     return crew.status()
+
+
+@router.get("/crew/cves")
+def crew_cves(q: str | None = None, severity: str | None = None, kev_only: bool = False, poc_only: bool = False,
+              sort: str = "risk_score", limit: int = 50, offset: int = 0, owner_id=Depends(get_current_owner)):
+    """CVE Explorer: the crew's CVE table, filterable and sortable (risk_score, cvss_v3, epss, published)."""
+    from sqlalchemy import func, or_, select
+
+    from app import db
+    from app.models import TiCve
+    from app.ti.store import to_record
+
+    cols = {"risk_score": TiCve.risk_score, "cvss_v3": TiCve.cvss_v3, "epss": TiCve.epss, "published": TiCve.published}
+    if sort not in cols:
+        raise HTTPException(status_code=422, detail=f"sort must be one of {sorted(cols)}")
+    stmt = select(TiCve)
+    if q:
+        pat = f"%{q}%"
+        stmt = stmt.where(or_(TiCve.cve_id.ilike(pat), TiCve.vendor.ilike(pat), TiCve.product.ilike(pat), TiCve.description.ilike(pat)))
+    if severity:
+        stmt = stmt.where(func.lower(TiCve.severity) == severity.lower())
+    if kev_only:
+        stmt = stmt.where(TiCve.is_cisa_kev)
+    if poc_only:
+        stmt = stmt.where(TiCve.has_public_poc | TiCve.has_nuclei | TiCve.has_metasploit)
+    with db.SessionLocal() as s:
+        total = s.scalar(select(func.count()).select_from(stmt.subquery()))
+        rows = s.scalars(stmt.order_by(cols[sort].desc().nulls_last(), TiCve.cve_id)
+                         .limit(max(1, min(limit, 200))).offset(max(0, offset))).all()
+        items = [{**to_record(r), "published": r.published, "description": (r.description or "")[:400]} for r in rows]
+    return {"total": total, "items": items}

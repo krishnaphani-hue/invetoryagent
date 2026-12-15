@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Alert, Box, Button, Chip, Paper, Stack, TextField, Typography } from '@mui/material'
-import { useQuery } from '@tanstack/react-query'
-import { askAssistant, getCrewStatus, startCrew, type AiAnswer } from '../api'
+import { askAssistant, type AiAnswer } from '../api'
 import { PageHeader } from '../components/common'
 
 type Turn = { question: string; answer?: AiAnswer; error?: string }
@@ -12,7 +11,6 @@ export default function Assistant() {
   const [turns, setTurns] = useState<Turn[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
-  const crew = useQuery({ queryKey: ['crew'], queryFn: getCrewStatus, refetchInterval: (q) => (q.state.data?.running ? 3000 : 30000) })
 
   const send = async (q: string) => {
     if (!q.trim() || busy) return
@@ -34,24 +32,6 @@ export default function Assistant() {
     <Box>
       <PageHeader title="AI assistant" subtitle="Agents answer from read-only lookups of this server's data and docs. They never change anything." />
       <Stack spacing={2} sx={{ maxWidth: 900 }}>
-        <Paper variant="outlined" sx={{ p: 2 }}>
-          <Stack direction="row" spacing={2} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
-            <Box>
-              <Typography sx={{ fontWeight: 600 }}>Threat-intelligence crew</Typography>
-              <Typography variant="body2" color="text.secondary">
-                {crew.data ? `${crew.data.cves} CVEs known, ${crew.data.kev} confirmed exploited. ` : ''}
-                {crew.data?.running ? 'Running...' : crew.data?.last_run ? `Last run: ${crew.data.last_run.state}` : 'Never run.'}
-              </Typography>
-            </Box>
-            <Button variant="outlined" disabled={crew.data?.running}
-              onClick={async () => { await startCrew(); crew.refetch() }}>Run crew</Button>
-          </Stack>
-          {crew.data?.last_run?.steps.map((s) => (
-            <Typography key={s.step} variant="body2" color={s.status === 'error' ? 'error' : 'text.secondary'}>
-              {s.step}: {s.status}{s.detail ? ` - ${s.detail}` : ''}
-            </Typography>
-          ))}
-        </Paper>
         {turns.length === 0 && (
           <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', gap: 1 }}>
             {EXAMPLES.map((e) => <Chip key={e} label={e} onClick={() => send(e)} />)}

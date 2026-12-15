@@ -276,6 +276,10 @@ def status() -> dict:
         run = s.scalars(select(TiRun).order_by(TiRun.id.desc()).limit(1)).first()
         cves = s.scalar(select(func.count()).select_from(TiCve))
         kev = s.scalar(select(func.count()).select_from(TiCve).where(TiCve.is_cisa_kev))
+    with db.SessionLocal() as s2:
+        critical = s2.scalar(select(func.count()).select_from(TiCve).where(TiCve.cvss_v3 >= 9.0))
+        pocs = s2.scalar(select(func.count()).select_from(TiCve).where(TiCve.has_public_poc | TiCve.has_nuclei | TiCve.has_metasploit))
     last = None if run is None else {"id": run.id, "state": run.state, "started_at": run.started_at,
                                      "finished_at": run.finished_at, "steps": run.steps}
-    return {"running": _run_lock.locked(), "cves": cves, "kev": kev, "last_run": last}
+    return {"running": _run_lock.locked(), "cves": cves, "kev": kev, "critical": critical, "pocs": pocs,
+            "last_run": last}

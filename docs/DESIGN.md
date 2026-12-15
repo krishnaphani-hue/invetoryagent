@@ -731,6 +731,8 @@ Base path `/api/v1`. Interactive documentation is at `/api/docs` (Swagger), and 
 
 ## 7. Dashboard
 
+On branch `ai-power` the dashboard follows ATI's Command Center look: dark cyber theme (light mode still available), a sidebar grouped into Threat Intelligence (Hunter Dashboard with CVE KPI cards, CVE Explorer, Hunt Launcher, Vulnerable Software, Remediation), Asset Inventory and AI, a top bar with quick CVE search and "Launch Threat Hunt". CVE Explorer lists the crew's `ti_cves` (`GET /ai/crew/cves`); Hunt Launcher runs the crew and shows each step.
+
 | Page | Shows |
 |---|---|
 | Dashboard | Summary cards, most installed software, most common ports, latest deliveries. A filter bar (machines, OS, online/offline, snapshot period of 24 h / 7 days / 30 days) applies to everything on the page and is kept in the URL. |

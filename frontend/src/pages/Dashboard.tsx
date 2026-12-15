@@ -11,7 +11,7 @@ import WarningIcon from '@mui/icons-material/GppMaybeOutlined'
 import HistoryIcon from '@mui/icons-material/HistoryOutlined'
 import ClearIcon from '@mui/icons-material/FilterAltOffOutlined'
 import SecurityIcon from '@mui/icons-material/SecurityOutlined'
-import { type StatsFilters, useMachines, useStats, useThreatStatus, useVulnSummary } from '../api'
+import { type StatsFilters, useCrewStatus, useMachines, useStats, useThreatStatus, useVulnSummary } from '../api'
 import { CardGrid, ErrorBox, Loading, PageHeader, SourceChip, StatCard } from '../components/common'
 import { timeAgo } from '../format'
 
@@ -108,8 +108,16 @@ export default function Dashboard() {
   const period = PERIODS.find((p) => p.hours === filters.hours) ?? PERIODS[0]
   const empty = filtered ? 'Nothing matches the filters.' : 'No data yet.'
 
+  const crew = useCrewStatus().data
   const header = (
     <>
+      <CardGrid min={200}>
+        <StatCard label="Total Tracked CVEs" value={crew ? crew.cves.toLocaleString() : '--'} hint="Collected for your installed software" icon={<SecurityIcon />} />
+        <StatCard label="Critical Severity" value={crew ? crew.critical.toLocaleString() : '--'} hint="CVSS 9.0 - 10.0" icon={<WarningIcon />} />
+        <StatCard label="Weaponized PoCs" value={crew ? crew.pocs.toLocaleString() : '--'} hint="Public exploit, Nuclei or Metasploit" icon={<WarningIcon />} />
+        <StatCard label="Confirmed Exploited" value={crew ? crew.kev.toLocaleString() : '--'} hint="CISA KEV catalog" icon={<SecurityIcon />} />
+      </CardGrid>
+      <Box sx={{ mb: 2 }} />
       <PageHeader
         title="Dashboard"
         subtitle={filtered

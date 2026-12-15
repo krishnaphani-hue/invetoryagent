@@ -136,3 +136,16 @@ def test_crew_end_to_end_with_the_real_matcher(client, feed_set):
 
 def test_crew_endpoints(client, feed_set):
     assert client.get("/api/v1/ai/crew/status").json()["cves"] == 0
+
+
+def test_cve_explorer_filters_and_status_kpis(client, feed_set):
+    f, _ = feed_set
+    send(client, M1, "PC-ONE", [ACROBAT])
+    crew.run_crew(f, model=None, correlate=lambda: {})
+    all_ = client.get("/api/v1/ai/crew/cves").json()
+    assert all_["total"] == 3 and all_["items"][0]["is_cisa_kev"]
+    assert client.get("/api/v1/ai/crew/cves", params={"kev_only": True}).json()["total"] == 2
+    assert client.get("/api/v1/ai/crew/cves", params={"q": "acrobat_reader", "severity": "critical"}).json()["total"] == 1
+    assert client.get("/api/v1/ai/crew/cves", params={"sort": "nope"}).status_code == 422
+    st = client.get("/api/v1/ai/crew/status").json()
+    assert st["cves"] == 3 and st["critical"] == 1 and st["pocs"] >= 2
