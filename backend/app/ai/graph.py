@@ -29,6 +29,10 @@ SPECIALISTS = {
                   "You answer questions about machines, installed software and listening ports."),
     "vulnerability": (tools.VULNERABILITY_TOOLS,
                       "You answer questions about CVEs and vulnerability findings: what is affected, how risky, what fixes it."),
+    "threat_intel": (tools.THREAT_INTEL_TOOLS,
+                     "You answer questions about threat intelligence from ATI: exploit probability (EPSS), CISA KEV, "
+                     "public exploits, CVSS for a CVE or a product, and how that relates to our own findings. ATI gives "
+                     "risk data only; whether an installed version is affected comes from list_findings, never from you."),
     "remediation": (tools.REMEDIATION_TOOLS,
                     "You answer questions about the fix-tracking workflow: open items, owners, deadlines, overdue work."),
     "knowledge": (tools.KNOWLEDGE_TOOLS,
@@ -42,6 +46,7 @@ RULES = (
     "Keep the answer short and name the machines/CVEs it is about."
 )
 KEYWORDS = (
+    ("threat_intel", r"\bati\b|threat intel|epss|in the wild|public (poc|exploit)|metasploit"),
     ("remediation", r"remediat|sla\b|overdue|assignee|due date|fix tracking|work item|verified"),
     ("vulnerab", r"cve-|vulnerab|kev|exploit|epss|cvss|patch|severity|risk"),
     ("knowledge", r"how (do|does|to)|document|api\b|format|excel|config|install the agent|enroll|what is this"),
@@ -78,7 +83,7 @@ def build_graph(model=None):
     def route(state: TeamState) -> TeamState:
         prompt = ("Pick which specialist should answer the question. Reply with exactly one word from: "
                   + ", ".join(SPECIALISTS) + ".\ninventory = machines, software, ports; vulnerability = CVEs and "
-                  "findings; remediation = tracked fixes and deadlines; knowledge = how the system works.\n"
+                  "findings; threat_intel = ATI risk data (EPSS, KEV, exploits); remediation = tracked fixes and deadlines; knowledge = how the system works.\n"
                   f"Question: {state['question']}")
         try:
             pick = parse_route(model.invoke([HumanMessage(prompt)]).content)

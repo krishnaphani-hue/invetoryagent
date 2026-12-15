@@ -672,7 +672,11 @@ endpoint), then agentless SNMP/SSH, then macOS.
 in-memory vector store, rebuilt after `AI_RAG_TTL_SECONDS`; embeddings are a local hashing embedding unless
 `AI_EMBEDDING_MODEL` names a model on the `AI_RESOLVER_URL` server. `POST /api/v1/ai/chat` returns the answer, the route,
 the tools used and a `grounded` flag (false = no tool ran, shown as unverified). Without a model it returns the RAG
-passages only. The deterministic matcher, scan, ingest and remediation verification are NOT replaced: agents read and
+passages only. A fifth specialist, **threat_intel**, owns the `ati_lookup` tool (`ai/ati.py`): live ATI data for a CVE
+(EPSS, KEV, exploit flags, plus how our stored findings relate) or the top CVEs of a product word, through `AtiClient`. Every
+record ATI returns is also kept as a RAG passage (`kind=ati`), so if ATI is down the tool says "unavailable" and returns
+earlier records matching the question instead of failing. ATI gives risk data only, never whether a version is affected.
+The deterministic matcher, scan, ingest and remediation verification are NOT replaced: agents read and
 explain, they never write or decide a status (see the rules for the AI features above).
 
 ## 6. API

@@ -23,6 +23,7 @@ from app.services.queries import current_snapshot_ids, exposed_py
 DOC_FILES = ("README.md", "docs/DESIGN.md", "docs/COLLECTOR_API.md")
 CHUNK_CHARS = 1200
 
+_ati_docs: dict[str, Document] = {}   # CVE records seen from ATI; survive index rebuilds, searchable when ATI is down
 _lock = threading.Lock()
 _store: InMemoryVectorStore | None = None
 _built_at = 0.0
@@ -102,7 +103,7 @@ def inventory_documents() -> list[Document]:
 
 def build_store(extra: list[Document] | None = None) -> InMemoryVectorStore:
     store = InMemoryVectorStore(get_embeddings())
-    docs = doc_documents() + inventory_documents() + (extra or [])
+    docs = doc_documents() + inventory_documents() + list(_ati_docs.values()) + (extra or [])
     if docs:
         store.add_documents(docs)
     return store
@@ -117,10 +118,32 @@ def get_store(force: bool = False) -> InMemoryVectorStore:
         return _store
 
 
-def reset() -> None:
+def remember_ati(records: list[dict]) -> int:
+    """Keep ATI CVE records as RAG passages (kind "ati"): found by description later, even if ATI is offline."""
+    docs = []
+    for r in records:
+        cve = r.get("cve_id")
+        if not cve:
+            continue
+        text = (f"{cve} ({r.get('affected_vendor')} {r.get('affected_product')}). Severity {r.get('severity')}, "
+                f"CVSS {r.get('cvss_v3_score')}, EPSS {r.get('epss_score')}, CISA KEV {bool(r.get('is_cisa_kev'))}, "
+                f"public PoC {bool(r.get('has_public_poc'))}, Metasploit {bool(r.get('has_metasploit'))}, "
+                f"Nuclei {bool(r.get('has_nuclei'))}. {r.get('ai_summary') or r.get('description') or ''}")
+        docs.append(Document(page_content=text, metadata={"kind": "ati", "source": f"ati:{cve}"}))
+    with _lock:
+        for d in docs:
+            _ati_docs[d.metadata["source"]] = d
+        if docs and _store is not None:
+            _store.add_documents(docs)
+    return len(docs)
+
+
+def reset(clear_ati: bool = False) -> None:
     global _store
     with _lock:
         _store = None
+        if clear_ati:
+            _ati_docs.clear()
 
 
 def search(query: str, k: int = 5, kind: str | None = None) -> list[dict]:

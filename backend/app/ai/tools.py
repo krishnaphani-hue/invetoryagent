@@ -156,7 +156,10 @@ def search_knowledge(query: str, kind: str = "") -> str:
     return _j(rag.search(query, k=5, kind=kind or None))
 
 
+from app.ai.ati import ati_lookup  # noqa: E402  (defined beside the ATI client; listed with the other tools)
+
 INVENTORY_TOOLS = [fleet_overview, find_machines, machine_software, machine_ports, find_software, search_knowledge]
-VULNERABILITY_TOOLS = [findings_summary, list_findings, find_software, search_knowledge]
+VULNERABILITY_TOOLS = [findings_summary, list_findings, find_software, ati_lookup, search_knowledge]
+THREAT_INTEL_TOOLS = [ati_lookup, list_findings, search_knowledge]
 REMEDIATION_TOOLS = [remediation_items, list_findings, find_machines]
 KNOWLEDGE_TOOLS = [search_knowledge]

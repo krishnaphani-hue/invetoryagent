@@ -99,3 +99,62 @@ def test_endpoint_without_model_returns_passages(client):
     body = r.json()
     assert body["agent"] is False and body["passages"]
     assert client.get("/api/v1/ai/status").json() == {"model_configured": False}
+
+
+# ---------------------------------------------------------------- ATI tool (fake ATI over MockTransport)
+
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+
+from app.ai import ati  # noqa: E402
+from app.services.threat_intel import AtiClient  # noqa: E402
+
+REC = {"cve_id": "CVE-2026-0001", "affected_vendor": "Adobe", "affected_product": "Acrobat_reader", "severity": "Critical",
+       "cvss_v3_score": 9.8, "epss_score": 0.4, "is_cisa_kev": 1, "has_public_poc": 1, "ai_summary": "Use-after-free in the PDF parser."}
+
+
+@pytest.fixture
+def fake_ati(monkeypatch):
+    state = {"down": False, "calls": 0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        state["calls"] += 1
+        if state["down"]:
+            raise httpx.ConnectError("ATI is down")
+        if req.url.path == "/api/cves/CVE-2026-0001":
+            return httpx.Response(200, json=REC)
+        if req.url.path.startswith("/api/cves/"):
+            return httpx.Response(404)
+        return httpx.Response(200, json={"items": [REC], "total_pages": 1})
+
+    monkeypatch.setattr(ati, "client_factory", lambda: AtiClient("http://ati.test", transport=httpx.MockTransport(handler)))
+    rag.reset(clear_ati=True)
+    yield state
+    rag.reset(clear_ati=True)
+
+
+def test_ati_lookup_cve_adds_our_findings_and_remembers_it(client, fake_ati):
+    out = json.loads(ati.ati_lookup.invoke({"query": "what does ATI say about cve-2026-0001?"}))
+    assert out["found"] and out["record"]["epss_score"] == 0.4 and out["record"]["is_cisa_kev"] == 1
+    assert out["our_findings"]["applications_by_status"] == {}
+    assert "ati:CVE-2026-0001" in rag._ati_docs
+
+
+def test_ati_lookup_unknown_cve_and_product_search(client, fake_ati):
+    assert json.loads(ati.ati_lookup.invoke({"query": "CVE-2000-9999"}))["found"] is False
+    out = json.loads(ati.ati_lookup.invoke({"query": "acrobat"}))
+    assert out["top"][0]["cve_id"] == "CVE-2026-0001"
+
+
+def test_ati_down_falls_back_to_rag_cache(client, fake_ati):
+    ati.ati_lookup.invoke({"query": "acrobat"})          # ATI answers once: records go into the RAG cache
+    fake_ati["down"] = True
+    out = json.loads(ati.ati_lookup.invoke({"query": "PDF parser use-after-free"}))
+    assert out["ati"] == "unavailable" and out["cached"][0]["source"] == "ati:CVE-2026-0001"
+
+
+def test_team_routes_ati_question_to_threat_intel(client, fake_ati):
+    assert graph.keyword_route("what is the EPSS of CVE-2026-0001") == "threat_intel"
+    model = FakeToolModel(script=["threat_intel", ("ati_lookup", {"query": "CVE-2026-0001"}), "EPSS is 0.4, in CISA KEV."])
+    out = graph.ask("is CVE-2026-0001 exploited in the wild?", model=model)
+    assert out["route"] == "threat_intel" and out["tools_used"] == ["ati_lookup"] and out["grounded"]
