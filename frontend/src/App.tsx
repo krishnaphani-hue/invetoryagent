@@ -19,6 +19,7 @@ import RadarIcon from '@mui/icons-material/RadarOutlined'
 import PodcastsIcon from '@mui/icons-material/PodcastsOutlined'
 import FactoryIcon from '@mui/icons-material/FactoryOutlined'
 import ArticleIcon from '@mui/icons-material/ArticleOutlined'
+import ShieldMoon2Icon from '@mui/icons-material/PublicOutlined'
 import HubIcon from '@mui/icons-material/HubOutlined'
 import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import ShieldMoonIcon from '@mui/icons-material/GppGoodOutlined'
@@ -42,6 +43,7 @@ import OsintRadar from './pages/OsintRadar'
 import IotOtWatch from './pages/IotOtWatch'
 import Reports from './pages/Reports'
 import LlmGateway from './pages/LlmGateway'
+import AtiConsole from './pages/AtiConsole'
 import { useCrewStatus } from './api'
 
 const DRAWER_WIDTH = 270
@@ -51,6 +53,7 @@ type NavItem = { to: string; label: string; title: string; icon: ReactNode }
 const GROUPS: { heading: string; items: NavItem[] }[] = [
   { heading: 'Threat Intelligence', items: [
     { to: '/', label: 'Hunter Dashboard', title: 'Executive Threat Hunter Dashboard', icon: <DashboardIcon /> },
+    { to: '/ati', label: 'ATI Command Center', title: 'ATI Command Center (embedded)', icon: <ShieldMoon2Icon /> },
     { to: '/cves', label: 'CVE Explorer', title: 'CVE Explorer', icon: <TravelExploreIcon /> },
     { to: '/hunt', label: 'Hunt Launcher', title: 'Hunt Launcher: threat-intelligence crew', icon: <RadarIcon /> },
     { to: '/osint', label: 'OSINT Radar', title: 'OSINT Radar', icon: <PodcastsIcon /> },
@@ -178,6 +181,7 @@ export default function App({ mode, onToggleMode }: { mode: 'light' | 'dark'; on
         <Toolbar />
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/ati" element={<AtiConsole />} />
           <Route path="/cves" element={<CveExplorer />} />
           <Route path="/hunt" element={<HuntLauncher />} />
           <Route path="/osint" element={<OsintRadar />} />
