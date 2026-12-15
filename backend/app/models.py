@@ -307,3 +307,20 @@ class TiRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     state: Mapped[str] = mapped_column(Text, nullable=False)  # running | done | failed
     steps: Mapped[list | None] = mapped_column(JSONB)
+
+
+class TiOsint(Base):
+    """One public-chatter item: a Hacker News story that mentions a CVE, or a recent ransomware victim."""
+    __tablename__ = "ti_osint"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)  # 'hn' | 'ransomware'
+    cve_id: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    detail: Mapped[str | None] = mapped_column(Text)
+    score: Mapped[int | None] = mapped_column(Integer)
+    seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (UniqueConstraint("kind", "url", name="uq_ti_osint_url"),)

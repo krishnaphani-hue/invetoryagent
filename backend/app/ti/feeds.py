@@ -142,3 +142,50 @@ class ExploitHunter:
 def is_poc_host(url: str) -> bool:
     m = re.match(r"https?://([^/]+)/", url + "/")
     return bool(m) and any(m.group(1).lower() == h or m.group(1).lower().endswith("." + h) for h in POC_HOSTS)
+
+
+HN_URL = "https://hn.algolia.com/api/v1/search"
+RANSOM_URL = "https://api.ransomware.live/v2/recentvictims"
+
+
+class HnFeed:
+    """Hacker News stories that mention a CVE id (Algolia search). Only the public CVE id is sent."""
+
+    def __init__(self, transport: httpx.BaseTransport | None = None, url: str = HN_URL):
+        self._http, self._url = httpx.Client(timeout=20, transport=transport), url
+
+    def close(self) -> None:
+        self._http.close()
+
+    def mentions(self, cve_id: str) -> list[dict]:
+        r = self._http.get(self._url, params={"query": cve_id, "tags": "story", "hitsPerPage": 5})
+        r.raise_for_status()
+        out = []
+        for h in r.json().get("hits", []):
+            if cve_id.lower() not in f"{h.get('title') or ''} {h.get('url') or ''}".lower():
+                continue  # Algolia is fuzzy; keep stories that really name the id
+            out.append({"title": h.get("title") or cve_id, "url": f"https://news.ycombinator.com/item?id={h['objectID']}",
+                        "detail": h.get("author"), "score": h.get("points"), "seen_at": _dt(h.get("created_at"))})
+        return out
+
+
+class RansomFeed:
+    """Recent ransomware victims (ransomware.live, clear web)."""
+
+    def __init__(self, transport: httpx.BaseTransport | None = None, url: str = RANSOM_URL):
+        self._http, self._url = httpx.Client(timeout=30, transport=transport), url
+
+    def close(self) -> None:
+        self._http.close()
+
+    def recent(self, limit: int = 100) -> list[dict]:
+        r = self._http.get(self._url)
+        r.raise_for_status()
+        out = []
+        for v in r.json()[:limit]:
+            if not v.get("url"):
+                continue
+            detail = " | ".join(x for x in (v.get("group"), v.get("activity"), v.get("country")) if x and x != "Not Found")
+            out.append({"title": v.get("victim") or "undisclosed", "url": v["url"], "detail": detail,
+                        "seen_at": _dt(v.get("discovered"))})
+        return out

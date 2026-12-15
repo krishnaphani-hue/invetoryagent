@@ -298,7 +298,7 @@ export const askAssistant = async (question: string) => (await http.post<AiAnswe
 
 export type CrewStatus = {
   running: boolean; cves: number; kev: number
-  critical: number; pocs: number
+  critical: number; pocs: number; live: { step: string; status: string; detail: string; at: string }[]
   last_run: null | { id: number; state: string; started_at: string; finished_at: string | null; steps: { step: string; status: string; detail: string }[] }
 }
 export const getCrewStatus = async () => (await http.get<CrewStatus>('/ai/crew/status')).data
@@ -319,3 +319,17 @@ export const useCrewCves = (f: CveFilters, limit = 25) =>
   })
 export const useCrewStatus = () =>
   useQuery({ queryKey: ['crew'], queryFn: getCrewStatus, refetchInterval: (q) => (q.state.data?.running ? 3000 : 30000) })
+
+export type OsintItem = { cve_id: string | null; title: string; url: string; detail: string | null; score: number | null; seen_at: string | null }
+export type OsintData = { counts: Record<string, number>; stories: OsintItem[]; ransomware: OsintItem[] }
+export const useOsint = () => useQuery({ queryKey: ['osint'], queryFn: () => get<OsintData>('/ai/crew/osint', { limit: 60 }) })
+
+export type IotItem = CrewCve & { device_type: string }
+export const useIot = () => useQuery({ queryKey: ['iot'], queryFn: () => get<{ total: number; items: IotItem[] }>('/ai/crew/iot', { limit: 150 }) })
+
+export type Gateway = {
+  model_configured: boolean; model: string | null; host: string | null; embedding: string; rag_passages: Record<string, number>
+  tools: string[]; ati_url: string | null; threat_source: string; limits: { max_steps: number; max_rows: number; timeout_seconds: number }
+}
+export const useGateway = () => useQuery({ queryKey: ['gateway'], queryFn: () => get<Gateway>('/ai/gateway') })
+export const testGateway = async () => (await http.post<{ ok: boolean; seconds?: number; reply?: string; error?: string }>('/ai/gateway/test')).data

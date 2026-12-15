@@ -37,6 +37,16 @@ def handler(state):
             return httpx.Response(200, json=KEV)
         if "epss.test" in u:
             return httpx.Response(200, json={"data": [{"cve": "CVE-2026-0001", "epss": "0.5"}]})
+        if "hn.test" in u:
+            return httpx.Response(200, json={"hits": [
+                {"objectID": "42", "title": "Acrobat CVE-2026-0001 exploited", "url": "https://x.example/a", "author": "bob", "points": 120,
+                 "created_at": "2026-02-02T10:00:00Z"},
+                {"objectID": "43", "title": "Unrelated story", "url": "https://x.example/b", "author": "al", "points": 5,
+                 "created_at": "2026-02-02T10:00:00Z"}]})
+        if "ransom.test" in u:
+            return httpx.Response(200, json=[{"victim": "ac*** corp", "group": "Gorgona", "activity": "Services", "country": "US",
+                                              "url": "https://ransom.test/id/1", "discovered": "2026-12-14T23:00:00+00:00"},
+                                             {"victim": "no url", "group": "X"}])
         if "nuclei-templates" in u:
             return httpx.Response(200 if "CVE-2026-0001" in u else 404)
         if "trickest" in u:
@@ -51,7 +61,8 @@ def feed_set(monkeypatch):
     t = httpx.MockTransport(handler(state))
     monkeypatch.setattr("app.config.settings.nvd_url", "https://nvd.test/cves")
     f = crew.Feeds(nvd=feeds.NvdFeed(transport=t, min_interval=0), kev=feeds.KevFeed(t, "https://kev.test/k.json"),
-                   epss=feeds.EpssFeed(t, "https://epss.test/e"), hunter=feeds.ExploitHunter(t))
+                   epss=feeds.EpssFeed(t, "https://epss.test/e"), hunter=feeds.ExploitHunter(t),
+                   hn=feeds.HnFeed(t, "https://hn.test/s"), ransom=feeds.RansomFeed(t, "https://ransom.test/r"))
     return f, state
 
 
@@ -149,3 +160,47 @@ def test_cve_explorer_filters_and_status_kpis(client, feed_set):
     assert client.get("/api/v1/ai/crew/cves", params={"sort": "nope"}).status_code == 422
     st = client.get("/api/v1/ai/crew/status").json()
     assert st["cves"] == 3 and st["critical"] == 1 and st["pocs"] >= 2
+
+
+def test_osint_step_stores_only_stories_that_name_the_cve(client, feed_set):
+    f, _ = feed_set
+    send(client, M1, "PC-ONE", [ACROBAT])
+    res = crew.run_crew(f, model=None, correlate=lambda: {})
+    assert "new Hacker News stories" in next(s["detail"] for s in res["steps"] if s["step"] == "osint")
+    body = client.get("/api/v1/ai/crew/osint").json()
+    assert body["counts"]["hn"] >= 1 and all("CVE-" in s["title"] for s in body["stories"])
+    assert [r["title"] for r in body["ransomware"]] == ["ac*** corp"]      # the entry without a url is dropped
+    crew.run_crew(f, model=None, correlate=lambda: {})                       # second run adds nothing twice
+    assert client.get("/api/v1/ai/crew/osint").json()["counts"] == body["counts"]
+
+
+def test_iot_filter_reports_and_gateway(client, feed_set):
+    from app.ti import reports
+    assert reports.is_iot_ot("siemens", "simatic", "") and not reports.is_iot_ot("adobe", "acrobat", "Use-after-free in PDF")
+    assert reports.device_type("Buffer overflow in the PLC firmware", "s7") == "PLC"
+    f, _ = feed_set
+    send(client, M1, "PC-ONE", [ACROBAT])
+    crew.run_crew(f, model=None, correlate=lambda: {})
+    html_ = client.get("/api/v1/ai/reports/briefing").text
+    assert "Threat intelligence briefing" in html_
+    csv_ = client.get("/api/v1/ai/reports/cves.csv", params={"kev_only": True})
+    assert csv_.headers["content-type"].startswith("text/csv") and csv_.text.count("\n") == 3   # header + 2 KEV rows
+    g = client.get("/api/v1/ai/gateway").json()
+    assert g["model_configured"] is False and "ati_lookup" in g["tools"] and g["threat_source"]
+    assert client.post("/api/v1/ai/gateway/test").json()["ok"] is False
+
+
+def test_html_report_escapes_untrusted_text(client):
+    assert reports_e("<script>x</script>") == "&lt;script&gt;x&lt;/script&gt;"
+
+
+def reports_e(x):
+    from app.ti import reports
+    return reports.e(x)
+
+
+def test_live_steps_are_exposed_while_running(client, feed_set):
+    f, _ = feed_set
+    send(client, M1, "PC-ONE", [ACROBAT])
+    crew.run_crew(f, model=None, correlate=lambda: {})
+    assert crew._status["live"] and crew._status["live"][0]["step"] == "plan"

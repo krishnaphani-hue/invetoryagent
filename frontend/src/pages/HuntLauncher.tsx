@@ -9,6 +9,7 @@ const PIPELINE = [
   ['collect', 'NVD collect', 'CVEs for the planned products'],
   ['epss', 'EPSS', 'Exploit probability scores'],
   ['hunt', 'Exploit hunt', 'Nuclei templates and public PoC lists'],
+  ['osint', 'OSINT radar', 'Hacker News chatter and ransomware victims'],
   ['classify', 'AI link labels', 'Model labels advisory links (code verifies)'],
   ['score', 'Risk score', 'Transparent 0-100 score per CVE'],
   ['correlate', 'Asset match', 'NVD version ranges against installed software'],
@@ -27,6 +28,16 @@ export default function HuntLauncher() {
       <Alert severity="info" sx={{ mb: 2 }}>
         A hunt sends the main word of up to 15 installed product names (for example "chrome") to NIST NVD to find their CVEs. No host names or versions leave this server.
       </Alert>
+      <Paper sx={{ p: 2, mb: 2, maxWidth: 900, bgcolor: '#05080f', fontFamily: 'var(--font-mono)', fontSize: 13, minHeight: 90 }}>
+        <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mb: 0.5 }}>LIVE TERMINAL</Typography>
+        {(data?.running ? data.live : (data?.last_run?.steps ?? []).map((s) => ({ ...s, at: '' }))).map((s, i) => (
+          <Box key={i} sx={{ color: s.status === 'error' ? 'error.main' : s.status === 'skipped' ? 'text.disabled' : 'success.main' }}>
+            {s.at ? `[${new Date(s.at).toLocaleTimeString([], { hour12: false })}] ` : ''}{s.step.toUpperCase()} {s.status}: {s.detail}
+          </Box>
+        ))}
+        {data?.running && <Box sx={{ color: 'warning.main' }}>working...</Box>}
+        {!data?.running && !data?.last_run && <Box color="text.disabled">No hunt has run yet.</Box>}
+      </Paper>
       <Stack spacing={1.5} sx={{ maxWidth: 900 }}>
         {PIPELINE.map(([key, label, what], i) => {
           const s = steps.get(key)

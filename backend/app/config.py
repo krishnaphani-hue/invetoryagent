@@ -82,6 +82,7 @@ class Settings(BaseSettings):
     ti_product_ttl_days: int = 7      # a product's CVEs are fetched again after this long
     ti_max_hunt: int = 25             # CVEs checked for public exploits per run (riskiest first)
     ti_max_classify: int = 20         # reference links the model may label per run
+    ti_max_osint: int = 15            # CVEs looked up on Hacker News per run (riskiest first)
     ti_poll_minutes: int = 0          # >0 = run the crew automatically this often; 0 = only on demand
 
     frontend_dist: Path = REPO_ROOT / "frontend" / "dist"

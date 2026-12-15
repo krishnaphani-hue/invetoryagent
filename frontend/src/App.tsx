@@ -16,6 +16,10 @@ import AddMachineIcon from '@mui/icons-material/AddToQueueOutlined'
 import SearchIcon from '@mui/icons-material/Search'
 import TravelExploreIcon from '@mui/icons-material/TravelExploreOutlined'
 import RadarIcon from '@mui/icons-material/RadarOutlined'
+import PodcastsIcon from '@mui/icons-material/PodcastsOutlined'
+import FactoryIcon from '@mui/icons-material/FactoryOutlined'
+import ArticleIcon from '@mui/icons-material/ArticleOutlined'
+import HubIcon from '@mui/icons-material/HubOutlined'
 import SmartToyIcon from '@mui/icons-material/SmartToyOutlined'
 import ShieldMoonIcon from '@mui/icons-material/GppGoodOutlined'
 import DarkIcon from '@mui/icons-material/DarkModeOutlined'
@@ -34,9 +38,13 @@ import Assistant from './pages/Assistant'
 import Remediation from './pages/Remediation'
 import CveExplorer from './pages/CveExplorer'
 import HuntLauncher from './pages/HuntLauncher'
+import OsintRadar from './pages/OsintRadar'
+import IotOtWatch from './pages/IotOtWatch'
+import Reports from './pages/Reports'
+import LlmGateway from './pages/LlmGateway'
 import { useCrewStatus } from './api'
 
-const DRAWER_WIDTH = 248
+const DRAWER_WIDTH = 270
 
 type NavItem = { to: string; label: string; title: string; icon: ReactNode }
 // Grouped like ATI's Command Center: threat hunting first, then the asset inventory it protects.
@@ -45,8 +53,11 @@ const GROUPS: { heading: string; items: NavItem[] }[] = [
     { to: '/', label: 'Hunter Dashboard', title: 'Executive Threat Hunter Dashboard', icon: <DashboardIcon /> },
     { to: '/cves', label: 'CVE Explorer', title: 'CVE Explorer', icon: <TravelExploreIcon /> },
     { to: '/hunt', label: 'Hunt Launcher', title: 'Hunt Launcher: threat-intelligence crew', icon: <RadarIcon /> },
+    { to: '/osint', label: 'OSINT Radar', title: 'OSINT Radar', icon: <PodcastsIcon /> },
+    { to: '/iot-ot', label: 'IoT / OT Watch', title: 'IoT / OT Watch', icon: <FactoryIcon /> },
     { to: '/vulnerabilities', label: 'Vulnerable Software', title: 'Vulnerable Software on Your Machines', icon: <SecurityIcon /> },
     { to: '/remediation', label: 'Remediation', title: 'Remediation Tracking', icon: <ShieldIcon /> },
+    { to: '/reports', label: 'Reports & Export', title: 'Reports & Export', icon: <ArticleIcon /> },
   ] },
   { heading: 'Asset Inventory', items: [
     { to: '/machines', label: 'Machines', title: 'Machines', icon: <ComputerIcon /> },
@@ -58,6 +69,7 @@ const GROUPS: { heading: string; items: NavItem[] }[] = [
   ] },
   { heading: 'AI', items: [
     { to: '/assistant', label: 'AI Assistant', title: 'AI Assistant (agents + RAG)', icon: <SmartToyIcon /> },
+    { to: '/gateway', label: 'LLM Gateway', title: 'LLM Gateway', icon: <HubIcon /> },
   ] },
 ]
 const ALL = GROUPS.flatMap((g) => g.items)
@@ -168,6 +180,10 @@ export default function App({ mode, onToggleMode }: { mode: 'light' | 'dark'; on
           <Route path="/" element={<Dashboard />} />
           <Route path="/cves" element={<CveExplorer />} />
           <Route path="/hunt" element={<HuntLauncher />} />
+          <Route path="/osint" element={<OsintRadar />} />
+          <Route path="/iot-ot" element={<IotOtWatch />} />
+          <Route path="/reports" element={<Reports />} />
+          <Route path="/gateway" element={<LlmGateway />} />
           <Route path="/machines" element={<Machines />} />
           <Route path="/machines/:id" element={<MachineDetail />} />
           <Route path="/software" element={<Software />} />

@@ -684,13 +684,12 @@ explain, they never write or decide a status (see the rules for the AI features 
 `backend/app/ti` is a LangGraph pipeline designed from ATI's documented flow (feeds, exploit hunting, link classification,
 risk score, asset correlation) and written from scratch; no ATI code is copied. It is inventory-driven: it fetches CVEs only
 for the products installed here. Steps: `plan` (stale installed products, most machines first) -> `kev` (CISA) -> `collect`
-(NVD keyword search; vendor:product from NVD's CPE data) -> `epss` (FIRST) -> `hunt` (Nuclei templates, Trickest PoC lists)
+(NVD keyword search; vendor:product from NVD's CPE data) -> `epss` (FIRST) -> `hunt` (Nuclei templates, Trickest PoC lists) -> `osint` (Hacker News, ransomware.live)
 -> `classify` (optional model labels reference links POC / VENDOR_FIX / INFO; counted only for known exploit-hosting sites)
 -> `score` (transparent 0-100, `ti/scoring.py`) -> `correlate` (the existing `run_scan` over `LocalTiClient`, so NVD version
 ranges still decide vulnerable / review / ruled out). Tables `ti_cves`, `ti_products`, `ti_runs` (migration 0007). A failed
 step is logged and the rest still runs. `POST /ai/crew/run`, `GET /ai/crew/status`; `TI_*` settings in `.env.example`.
-`ATI_URL` is now optional: `ati_lookup` and the matcher use the crew's own data when it is empty. Not ported from ATI: OSINT
-streams, ransomware feeds, IoC feeds, Metasploit module search, deep link crawling, webhooks and PDF/HTML briefings.
+`ATI_URL` is now optional: `ati_lookup` and the matcher use the crew's own data when it is empty. Not ported from ATI: Reddit and other OSINT streams, IoC feeds (ThreatFox, MalwareBazaar, URLhaus), Metasploit module search, deep link crawling, webhooks and PDF dossiers (the HTML briefing prints to PDF).
 
 ## 6. API
 
@@ -698,6 +697,7 @@ Base path `/api/v1`. Interactive documentation is at `/api/docs` (Swagger), and 
 
 | Method | Path | Purpose |
 |---|---|---|
+| GET | `/ai/crew/osint`, `/ai/crew/iot`, `/ai/reports/briefing`, `/ai/reports/cves.csv`, `/ai/gateway` | OSINT Radar, IoT/OT Watch, reports, gateway status (`POST /ai/gateway/test` pings the model). |
 | POST | `/ai/crew/run` | Start the threat-intelligence crew (202); `GET /ai/crew/status` shows steps and totals. |
 | POST | `/ai/chat` | Ask the agent team a question (`{question}`); `GET /ai/status`, `GET /ai/search?q=`, `POST /ai/index/rebuild`. |
 | POST | `/inventory` | Agent delivery: one object or a list. Requires `X-API-Key` if `INGEST_API_KEY` is set. |
@@ -731,7 +731,7 @@ Base path `/api/v1`. Interactive documentation is at `/api/docs` (Swagger), and 
 
 ## 7. Dashboard
 
-On branch `ai-power` the dashboard follows ATI's Command Center look: dark cyber theme (light mode still available), a sidebar grouped into Threat Intelligence (Hunter Dashboard with CVE KPI cards, CVE Explorer, Hunt Launcher, Vulnerable Software, Remediation), Asset Inventory and AI, a top bar with quick CVE search and "Launch Threat Hunt". CVE Explorer lists the crew's `ti_cves` (`GET /ai/crew/cves`); Hunt Launcher runs the crew and shows each step.
+On branch `ai-power` the dashboard follows ATI's Command Center look: dark cyber theme (light mode still available), a sidebar grouped into Threat Intelligence (Hunter Dashboard with CVE KPI cards, CVE Explorer, Hunt Launcher, Vulnerable Software, Remediation), Asset Inventory and AI, a top bar with quick CVE search and "Launch Threat Hunt". OSINT Radar (Hacker News stories naming the riskiest CVEs, recent ransomware victims from ransomware.live; table `ti_osint`, migration 0008; only public CVE ids are sent out), IoT / OT Watch (vendor list + keywords in code, `ti/reports.py`), Reports & Export (HTML briefing with an optional, separately labelled model-written summary; CSV) and LLM Gateway (model, embeddings, RAG index, tools, connection test) complete the ATI view set. CVE Explorer lists the crew's `ti_cves` (`GET /ai/crew/cves`); Hunt Launcher runs the crew and shows each step.
 
 | Page | Shows |
 |---|---|

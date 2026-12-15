@@ -1,13 +1,14 @@
 """The threat-intelligence crew: a LangGraph pipeline of specialist agents that keeps ti_cves current and then runs the
 existing matcher against it.
 
-    plan -> kev -> collect -> epss -> hunt -> classify -> score -> correlate -> finish
+    plan -> kev -> collect -> epss -> hunt -> osint -> classify -> score -> correlate -> finish
 
 * plan       (code)  which installed products still need CVE data: most machines first, skipping fresh ones.
 * kev        (feed)  CISA's list of confirmed-exploited CVEs.
 * collect    (feed)  NVD keyword search per planned product; vendor/product pairs come from NVD's own CPE data.
 * epss       (feed)  FIRST exploit-probability scores.
 * hunt       (feed)  public exploit check (Nuclei templates, Trickest PoC lists), riskiest CVEs first.
+* osint      (feed)  Hacker News stories that name the riskiest CVEs, and recent ransomware victims (OSINT Radar).
 * classify   (model) labels reference links POC / VENDOR_FIX / INFO from a FIXED list; a POC label counts only for a
                      known exploit-hosting site, otherwise it is INFO (the model never sets a flag alone).
 * score      (code)  transparent risk score (ti/scoring.py).
@@ -30,7 +31,7 @@ from sqlalchemy import func, select
 from app import db
 from app.ai.llm import get_chat_model, model_configured
 from app.config import settings
-from app.models import InstalledSoftware, TiCve, TiProduct, TiRun
+from app.models import InstalledSoftware, TiCve, TiOsint, TiProduct, TiRun
 from app.services import threat_intel
 from app.services.queries import current_snapshot_ids
 from app.ti import feeds, scoring, store
@@ -38,7 +39,7 @@ from app.ti import feeds, scoring, store
 log = logging.getLogger("uvicorn.error.ti_crew")
 LABELS = ("POC", "VENDOR_FIX", "INFO")
 _run_lock = threading.Lock()
-_status: dict = {"running": False, "last": None}
+_status: dict = {"running": False, "last": None, "live": []}
 
 
 class CrewState(TypedDict, total=False):
@@ -51,8 +52,9 @@ class CrewState(TypedDict, total=False):
 class Feeds:
     """The outside world, injectable for tests."""
 
-    def __init__(self, nvd=None, kev=None, epss=None, hunter=None, nvd_ranges=None):
+    def __init__(self, nvd=None, kev=None, epss=None, hunter=None, nvd_ranges=None, hn=None, ransom=None):
         self.nvd, self.kev, self.epss, self.hunter = nvd, kev, epss, hunter
+        self.hn, self.ransom = hn, ransom
         self.nvd_ranges = nvd_ranges  # threat_intel.NvdClient for the matcher (None = default from settings)
 
     def open(self):
@@ -60,6 +62,8 @@ class Feeds:
         self.kev = self.kev or feeds.KevFeed()
         self.epss = self.epss or feeds.EpssFeed()
         self.hunter = self.hunter or feeds.ExploitHunter()
+        self.hn = self.hn or feeds.HnFeed()
+        self.ransom = self.ransom or feeds.RansomFeed()
         return self
 
 
@@ -70,7 +74,9 @@ def parse_label(text: str) -> str:
 
 
 def _step(state: CrewState, name: str, status: str, detail: str = "") -> CrewState:
-    return {"steps": (state.get("steps") or []) + [{"step": name, "status": status, "detail": detail}]}
+    entry = {"step": name, "status": status, "detail": detail}
+    _status["live"] = _status.get("live", []) + [{**entry, "at": datetime.now(timezone.utc).isoformat()}]  # shown while running
+    return {"steps": (state.get("steps") or []) + [entry]}
 
 
 def guarded(name: str):
@@ -176,6 +182,33 @@ def build_crew(f: Feeds, model=None, correlate: Callable | None = None):
             s.commit()
         return f"{len(ids)} CVEs checked, {hits} with a public exploit"
 
+    @guarded("osint")
+    def osint(state):
+        n_hn = n_rw = 0
+        with db.SessionLocal() as s:
+            ids = list(s.scalars(select(TiCve.cve_id).order_by(TiCve.is_cisa_kev.desc(), TiCve.risk_score.desc().nulls_last(),
+                                                               TiCve.cvss_v3.desc().nulls_last()).limit(settings.ti_max_osint)))
+        try:
+            for cid in ids:
+                found = f.hn.mentions(cid)
+                with db.SessionLocal() as s:
+                    for m in found:
+                        if not s.scalar(select(TiOsint.id).where(TiOsint.kind == "hn", TiOsint.url == m["url"])):
+                            s.add(TiOsint(kind="hn", cve_id=cid, title=m["title"][:300], url=m["url"], detail=m["detail"],
+                                          score=m["score"], seen_at=m["seen_at"]))
+                            n_hn += 1
+                    s.commit()
+            victims = f.ransom.recent()
+            with db.SessionLocal() as s:
+                for v in victims:
+                    if not s.scalar(select(TiOsint.id).where(TiOsint.kind == "ransomware", TiOsint.url == v["url"])):
+                        s.add(TiOsint(kind="ransomware", title=v["title"][:300], url=v["url"], detail=v["detail"], seen_at=v["seen_at"]))
+                        n_rw += 1
+                s.commit()
+        except httpx.HTTPError as e:
+            return f"stopped ({type(e).__name__}); {n_hn} new stories, {n_rw} new victims so far"
+        return f"{n_hn} new Hacker News stories for {len(ids)} CVEs, {n_rw} new ransomware victims"
+
     @guarded("classify")
     def classify(state):
         if model is None:
@@ -221,7 +254,7 @@ def build_crew(f: Feeds, model=None, correlate: Callable | None = None):
         return f"matcher: {res}"
 
     g = StateGraph(CrewState)
-    order = [("plan", plan), ("kev", kev), ("collect", collect), ("epss", epss), ("hunt", hunt),
+    order = [("plan", plan), ("kev", kev), ("collect", collect), ("epss", epss), ("hunt", hunt), ("osint", osint),
              ("classify", classify), ("score", score), ("correlate", corr)]
     for name, fn in order:
         g.add_node(name, fn)
@@ -238,7 +271,7 @@ def run_crew(f: Feeds | None = None, model=None, correlate: Callable | None = No
         return {"state": "already_running"}
     own = f is None
     f = (f or Feeds()).open()
-    _status.update(running=True)
+    _status.update(running=True, live=[])
     with db.SessionLocal() as s:
         run = TiRun(state="running")
         s.add(run)
@@ -253,7 +286,7 @@ def run_crew(f: Feeds | None = None, model=None, correlate: Callable | None = No
         steps, state = [{"step": "crew", "status": "error", "detail": f"{type(e).__name__}: {e}"[:300]}], "failed"
     finally:
         if own:
-            for c in (f.nvd, f.kev, f.epss, f.hunter):
+            for c in (f.nvd, f.kev, f.epss, f.hunter, f.hn, f.ransom):
                 getattr(c, "close", lambda: None)()
         with db.SessionLocal() as s:
             run = s.get(TiRun, run_id)
@@ -281,5 +314,5 @@ def status() -> dict:
         pocs = s2.scalar(select(func.count()).select_from(TiCve).where(TiCve.has_public_poc | TiCve.has_nuclei | TiCve.has_metasploit))
     last = None if run is None else {"id": run.id, "state": run.state, "started_at": run.started_at,
                                      "finished_at": run.finished_at, "steps": run.steps}
-    return {"running": _run_lock.locked(), "cves": cves, "kev": kev, "critical": critical, "pocs": pocs,
+    return {"running": _run_lock.locked(), "live": _status.get("live", []) if _run_lock.locked() else [], "cves": cves, "kev": kev, "critical": critical, "pocs": pocs,
             "last_run": last}

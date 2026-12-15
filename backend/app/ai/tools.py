@@ -163,3 +163,4 @@ VULNERABILITY_TOOLS = [findings_summary, list_findings, find_software, ati_looku
 THREAT_INTEL_TOOLS = [ati_lookup, list_findings, search_knowledge]
 REMEDIATION_TOOLS = [remediation_items, list_findings, find_machines]
 KNOWLEDGE_TOOLS = [search_knowledge]
+ALL_NAMES = sorted({t.name for t in INVENTORY_TOOLS + VULNERABILITY_TOOLS + THREAT_INTEL_TOOLS + REMEDIATION_TOOLS + KNOWLEDGE_TOOLS})

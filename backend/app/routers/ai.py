@@ -86,3 +86,56 @@ def crew_cves(q: str | None = None, severity: str | None = None, kev_only: bool 
                          .limit(max(1, min(limit, 200))).offset(max(0, offset))).all()
         items = [{**to_record(r), "published": r.published, "description": (r.description or "")[:400]} for r in rows]
     return {"total": total, "items": items}
+
+
+# ---------------------------------------------------------------- OSINT radar, IoT/OT, reports, gateway
+
+from fastapi.responses import HTMLResponse, Response  # noqa: E402
+
+from app.ti import reports  # noqa: E402
+
+
+@router.get("/crew/osint")
+def crew_osint(limit: int = 50, owner_id=Depends(get_current_owner)):
+    """OSINT Radar: Hacker News stories naming CVEs and recent ransomware victims."""
+    from sqlalchemy import func, select
+
+    from app import db
+    from app.models import TiOsint
+
+    def row(o):
+        return {"cve_id": o.cve_id, "title": o.title, "url": o.url, "detail": o.detail, "score": o.score, "seen_at": o.seen_at}
+
+    with db.SessionLocal() as s:
+        q = lambda kind: [row(o) for o in s.scalars(select(TiOsint).where(TiOsint.kind == kind)  # noqa: E731
+                                                    .order_by(TiOsint.seen_at.desc().nulls_last()).limit(max(1, min(limit, 200))))]
+        counts = dict(s.execute(select(TiOsint.kind, func.count()).group_by(TiOsint.kind)).all())
+        return {"counts": counts, "stories": q("hn"), "ransomware": q("ransomware")}
+
+
+@router.get("/crew/iot")
+def crew_iot(limit: int = 100, owner_id=Depends(get_current_owner)):
+    """IoT / OT Watch: industrial and embedded-device CVEs among the collected ones (vendor list + keywords, by code)."""
+    return reports.iot_items(max(1, min(limit, 300)))
+
+
+@router.get("/reports/briefing", response_class=HTMLResponse)
+def report_briefing(narrative: bool = False, owner_id=Depends(get_current_owner)):
+    """Executive HTML briefing. narrative=true adds a labelled model-written summary (needs a model)."""
+    return HTMLResponse(reports.briefing_html(narrative))
+
+
+@router.get("/reports/cves.csv")
+def report_csv(kev_only: bool = False, owner_id=Depends(get_current_owner)):
+    return Response(reports.cves_csv(kev_only), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="cves.csv"'})
+
+
+@router.get("/gateway")
+def gateway(owner_id=Depends(get_current_owner)):
+    return reports.gateway_info()
+
+
+@router.post("/gateway/test")
+def gateway_test(owner_id=Depends(get_current_owner)):
+    return reports.gateway_ping()
