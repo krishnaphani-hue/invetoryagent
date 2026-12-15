@@ -98,7 +98,7 @@ export default function App({ mode, onToggleMode }: { mode: 'light' | 'dark'; on
   const cyan = theme.palette.primary.main
 
   const nav = (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <Box sx={{ pt: 1.5 }} />
       <Box sx={{ px: 2, pb: 1.5 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2 }}>
@@ -118,7 +118,7 @@ export default function App({ mode, onToggleMode }: { mode: 'light' | 'dark'; on
           {running ? 'HUNTER CREW: RUNNING' : 'HUNTER CREW: ONLINE'}
         </Box>
       </Box>
-      <List sx={{ px: 1, flexGrow: 1, overflow: 'auto' }} disablePadding>
+      <List sx={{ px: 1, flexGrow: 1, overflowY: 'auto', minHeight: 0, scrollbarWidth: 'thin' }} disablePadding>
         {GROUPS.map((g) => (
           <Box key={g.heading}>
             <ListSubheader disableSticky sx={{ bgcolor: 'transparent', lineHeight: '30px', fontSize: 11, letterSpacing: 1.2,
@@ -172,7 +172,8 @@ export default function App({ mode, onToggleMode }: { mode: 'light' | 'dark'; on
 
       <Drawer variant={desktop ? 'permanent' : 'temporary'} open={desktop || open} onClose={() => setOpen(false)}
         sx={{ width: DRAWER_WIDTH, flexShrink: 0,
-              '& .MuiDrawer-paper': { width: DRAWER_WIDTH, boxSizing: 'border-box', backgroundImage: 'none' } }}>
+              '& .MuiDrawer-paper': { width: DRAWER_WIDTH, boxSizing: 'border-box', backgroundImage: 'none',
+                                      display: 'flex', flexDirection: 'column', overflow: 'hidden' } }}>
         {desktop && <Toolbar />}
         {nav}
       </Drawer>
