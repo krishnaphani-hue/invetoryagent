@@ -66,6 +66,16 @@ class Settings(BaseSettings):
     enroll_max_pending: int = 200         # diagnoses waiting for a decision before new ones are refused
     enroll_ai_timeout_seconds: int = 45   # the new machine's script waits for this; a slow model is skipped, rules decide
 
+    # AI agents (app/ai): a LangGraph team (router + inventory / vulnerability / remediation / knowledge specialists) that
+    # answers questions through READ-ONLY tools over this server's own data, plus RAG over the docs and the inventory.
+    # The chat model reuses AI_RESOLVER_URL / AI_RESOLVER_MODEL / AI_RESOLVER_API_KEY. Without a model the chat endpoint
+    # still returns the RAG passages it found. AI_EMBEDDING_MODEL (same server) enables real embeddings; empty = a local
+    # hashing embedding that needs no model and no network.
+    ai_embedding_model: str = ""
+    ai_rag_ttl_seconds: int = 300         # the inventory index is rebuilt when older than this
+    ai_agent_max_steps: int = 12          # tool-call rounds one specialist may use per question
+    ai_agent_max_rows: int = 25           # rows a tool returns to the model
+
     frontend_dist: Path = REPO_ROOT / "frontend" / "dist"
 
 

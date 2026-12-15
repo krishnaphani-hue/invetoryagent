@@ -25,6 +25,7 @@ import Vulnerabilities from './pages/Vulnerabilities'
 import Snapshots from './pages/Snapshots'
 import Upload from './pages/Upload'
 import Enroll from './pages/Enroll'
+import Assistant from './pages/Assistant'
 import Remediation from './pages/Remediation'
 
 const DRAWER_WIDTH = 220
@@ -39,6 +40,7 @@ const NAV: { to: string; label: string; icon: ReactNode }[] = [
   { to: '/snapshots', label: 'Snapshots', icon: <HistoryIcon /> },
   { to: '/upload', label: 'Upload Excel', icon: <UploadIcon /> },
   { to: '/enroll', label: 'Add machine', icon: <AddMachineIcon /> },
+  { to: '/assistant', label: 'AI assistant', icon: <SecurityIcon /> },
 ]
 
 export default function App({ mode, onToggleMode }: { mode: 'light' | 'dark'; onToggleMode: () => void }) {
@@ -104,6 +106,7 @@ export default function App({ mode, onToggleMode }: { mode: 'light' | 'dark'; on
           <Route path="/snapshots" element={<Snapshots />} />
           <Route path="/upload" element={<Upload />} />
           <Route path="/enroll" element={<Enroll />} />
+          <Route path="/assistant" element={<Assistant />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Box>

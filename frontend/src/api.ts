@@ -289,3 +289,9 @@ export const trackFinding = async (b: { machine_id: string; software_name: strin
   (await http.post<Remediation>('/remediations', b)).data
 export const updateRemediation = async (id: string, b: { state?: RemState; assignee?: string | null; note?: string | null }) =>
   (await http.patch<Remediation>(`/remediations/${id}`, b)).data
+
+export type AiPassage = { source: string; kind: string; score: number; text: string }
+export type AiAnswer = {
+  answer: string; route: string | null; tools_used: string[]; grounded: boolean; agent: boolean; passages: AiPassage[]
+}
+export const askAssistant = async (question: string) => (await http.post<AiAnswer>('/ai/chat', { question })).data

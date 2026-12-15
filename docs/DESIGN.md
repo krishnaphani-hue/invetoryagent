@@ -663,12 +663,25 @@ That is 6 to 8 targets from 3 collector codebases: Windows (done), one for Linux
 **Suggested order:** HTTP mode in the Windows agent, then a Linux collector (Python prototype posting to the existing
 endpoint), then agentless SNMP/SSH, then macOS.
 
+## 5.9 AI agents (branch `ai-power`)
+
+`backend/app/ai` adds a LangGraph team on top of the existing services: a **router** picks one of four specialists
+(inventory, vulnerability, remediation, knowledge); each is a tool-calling agent with only read-only LangChain tools
+(`ai/tools.py`, thin wrappers over the same SQL and `routers/threat.py` functions the dashboard uses). **RAG**
+(`ai/rag.py`) indexes `README.md`, `docs/*.md`, one passage per machine and one per vulnerable/review finding in an
+in-memory vector store, rebuilt after `AI_RAG_TTL_SECONDS`; embeddings are a local hashing embedding unless
+`AI_EMBEDDING_MODEL` names a model on the `AI_RESOLVER_URL` server. `POST /api/v1/ai/chat` returns the answer, the route,
+the tools used and a `grounded` flag (false = no tool ran, shown as unverified). Without a model it returns the RAG
+passages only. The deterministic matcher, scan, ingest and remediation verification are NOT replaced: agents read and
+explain, they never write or decide a status (see the rules for the AI features above).
+
 ## 6. API
 
 Base path `/api/v1`. Interactive documentation is at `/api/docs` (Swagger), and the schema at `/api/openapi.json`.
 
 | Method | Path | Purpose |
 |---|---|---|
+| POST | `/ai/chat` | Ask the agent team a question (`{question}`); `GET /ai/status`, `GET /ai/search?q=`, `POST /ai/index/rebuild`. |
 | POST | `/inventory` | Agent delivery: one object or a list. Requires `X-API-Key` if `INGEST_API_KEY` is set. |
 | POST | `/uploads` | Excel upload (multipart field `file`) |
 | GET | `/stats?machine_id=&os=&status=&hours=` | Dashboard numbers: machines, online, snapshots in the period, unique apps, exposed ports, top software, top ports, recent snapshots. Optional filters: `machine_id` (repeatable), exact `os`, `status` (`online`/`offline`), `hours` (period for the snapshot count and list, default 24, max 2160). |
