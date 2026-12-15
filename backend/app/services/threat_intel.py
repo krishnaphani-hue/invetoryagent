@@ -99,6 +99,8 @@ def vendor_agrees(vendor: set[str], lead: str, publisher: str | None, words: set
 
 def parse_version(v: str | None) -> tuple[int, ...] | None:
     """Leading dotted number of a version string ('26.0.1 build-123' -> (26, 0, 1)); None if there is none."""
+    if re.match(r"\s*\d+:\d+snap\d", v or ""):
+        return None  # Ubuntu snap stub ('1:1snap1-0ubuntu2'): a wrapper revision, not the application's version
     m = re.match(r"\s*v?(\d+(?:[._-]\d+)*)", v or "")
     return tuple(int(p) for p in re.split(r"[._-]", m.group(1))) if m else None
 
@@ -565,7 +567,10 @@ def run_scan(client: AtiClient | None = None, max_lookups: int | None = None, nv
             if looked_up >= budget:
                 break
             try:
-                fetched = nvd.ranges(cve_id)
+                try:
+                    fetched = nvd.ranges(cve_id)
+                except httpx.HTTPError:  # a timeout or 5xx is usually momentary: one more try before giving up
+                    fetched = nvd.ranges(cve_id)
             except NvdRateLimited as e:
                 rate_limited = True
                 log.warning("threat intel: %s", e)

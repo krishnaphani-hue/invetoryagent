@@ -70,11 +70,15 @@ class FakeServers:
         self.fail_search: set[str] = set()
         self.ati_down = False
         self.nvd_status: dict[str, int] = {}  # cve -> HTTP status to answer with
+        self.nvd_fail_once: set[str] = set()  # cve -> answer 503 on the first request only
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.host == "nvd.test":
             cve = request.url.params["cveId"]
             self.nvd_calls.append(cve)
+            if cve in self.nvd_fail_once:
+                self.nvd_fail_once.discard(cve)
+                return httpx.Response(503)
             if cve in self.nvd_status:
                 return httpx.Response(self.nvd_status[cve])
             return httpx.Response(200, json=nvd_json(cve))
@@ -139,6 +143,8 @@ def test_parse_and_compare_versions():
     assert parse_version("16.16-2") == (16, 16, 2)
     assert parse_version("v1.2") == (1, 2)
     assert parse_version("beta") is None and parse_version(None) is None
+    # Ubuntu's Firefox snap stub is a wrapper revision, not the browser's version
+    assert parse_version("1:1snap1-0ubuntu2") is None
     assert compare_versions((1, 2), (1, 2, 0)) == 0
     assert compare_versions((1, 10), (1, 9)) == 1
     assert compare_versions((24, 2, 1), (25, 1, 0)) == -1
@@ -344,6 +350,14 @@ def test_nvd_rate_limit_stops_lookups_and_keeps_going_next_time(client, fake):
     result = fake.scan()
     assert result["nvd_rate_limited"] is False and result["lookups"] == 4
     assert {f["cve_id"]: f["status"] for f in findings(client)} == {"CVE-2026-0001": "vulnerable", "CVE-2026-0004": "review"}
+
+
+def test_a_momentary_nvd_error_is_retried_once(client, fake):
+    send(client, M1, "PC-ONE", [ACROBAT])
+    fake.nvd_fail_once = {"CVE-2026-0001"}
+    result = fake.scan()
+    assert result["lookup_errors"] == 0 and fake.nvd_calls.count("CVE-2026-0001") == 2
+    assert {f["cve_id"]: f["status"] for f in findings(client)}["CVE-2026-0001"] == "vulnerable"
 
 
 def test_unknown_version_and_weak_name_need_review(client, fake):
