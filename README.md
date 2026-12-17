@@ -87,6 +87,49 @@ python main.py --iotot --count 20
 
 For more CLI recipes and scenarios, see [`Example.md`](Example.md).
 
+### 6. Asset Inventory tab (optional)
+
+The Command Center has an **Asset Inventory** tab that shows what is installed on your machines and which of it is affected by the CVEs in this database: machines, installed software, and a risk-ordered list of vulnerable software (CVE, severity, CVSS, EPSS, CISA KEV, public exploit, fixed version, listening ports). Click a CVE to open its dossier here; **Scan now** re-runs the matching.
+
+The data comes from a separate **Asset Inventory Server** (machines are collected by its agent). ATI only reads it, through a small read-only bridge (`backend/inventory_bridge.py`). To turn it on, add this to ATI's `.env` and restart:
+
+```
+INVENTORY_URL=http://127.0.0.1:8080
+```
+
+The inventory server does the matching: set `ATI_URL=http://127.0.0.1:<this server's port>` in *its* `.env`, so it asks this server for CVEs. Without `INVENTORY_URL` the tab shows setup instructions. Deep links: `/?inv_tab=machines|software|findings&inv_status=actionable|vulnerable|review|ruled_out|all#inventory`.
+
+### 7. Local AI model first (optional)
+
+By default the AI cascade tries the hosted providers that have keys and uses a local Ollama model last. To use the
+local model first (nothing leaves this PC while it answers; hosted providers become the fallback), add to `.env`:
+
+```
+OLLAMA_BASE_URL=http://localhost:11434/v1
+OLLAMA_MODEL=qwen2.5:7b      # default llama3.2
+OLLAMA_TIMEOUT=120           # default 12 s; a 7B model needs longer for its first answer while it loads
+LLM_LOCAL_FIRST=1
+```
+
+Without keys, ATI already falls straight through to Ollama; these settings only let you choose the model and the
+timeout. Hosted-provider keys are never needed for this.
+
+---
+
+### 8. ATI risk score
+
+`/api/cves` and `/api/cves/{id}` return `ati_score` (0-100), `ati_score_band` and `ati_score_parts` for every CVE. The score is
+computed by fixed, documented rules in `backend/risk_score.py` (CVSS up to 20 points, EPSS up to 50 on a log scale, exploit
+availability up to 20, in-the-wild/OSINT up to 10; CISA KEV raises it to at least 85). To check how well it finds
+KEV CVEs without using the KEV flag:
+
+```
+python "Experimental Evaluation September 22 - 24 2026/validate_ati_score.py" --complete-only
+python "Experimental Evaluation September 22 - 24 2026/validate_ati_score.py" --db data/cve_database.db --complete-only
+```
+
+Use `--complete-only`: rows without both CVSS and EPSS (most KEV rows in the evaluation dataset) otherwise invert the result.
+
 ---
 
 ## 📁 Repository Structure

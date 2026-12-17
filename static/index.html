@@ -61,6 +61,14 @@
                     <span class="nav-icon">🏢</span>
                     <span class="nav-label">Owned Assets <span class="badge-dev">DEV</span></span>
                 </a>
+                <a href="#inventory" class="nav-item" data-view="inventory">
+                    <span class="nav-icon">🖥️</span>
+                    <span class="nav-label">Asset Inventory</span>
+                </a>
+                <a href="#ai" class="nav-item" data-view="ai">
+                    <span class="nav-icon">🤖</span>
+                    <span class="nav-label">AI Assistant</span>
+                </a>
                 <a href="#system" class="nav-item" data-view="system">
                     <span class="nav-icon">⚙️</span>
                     <span class="nav-label">LLM Gateway</span>
@@ -683,6 +691,26 @@
                 <!-- ======================================================== -->
                 <!-- 7. SYSTEM & LLM GATEWAY VIEW -->
                 <!-- ======================================================== -->
+                <section id="view-ai" class="app-view">
+                    <div id="ai-banner"></div>
+                    <div class="panel">
+                        <div class="panel-header">
+                            <h3>🤖 AI Assistant <span class="badge-dev">agents + RAG</span></h3>
+                            <span id="ai-status-line" class="ai-muted">checking...</span>
+                        </div>
+                        <div class="panel-body">
+                            <div id="ai-examples" class="ai-examples"></div>
+                            <div id="ai-thread" class="ai-thread"></div>
+                            <div class="ai-input-row">
+                                <input type="text" id="ai-input" class="cyber-input" maxlength="2000" autocomplete="off"
+                                       placeholder="Ask about machines, software, CVEs, exploits (EPSS, KEV), remediation or how the system works...">
+                                <button class="btn btn-primary" id="ai-send" onclick="aiSend()">Ask</button>
+                            </div>
+                            <div class="ai-muted" style="margin-top:8px">Answers come from read-only lookups on the Asset Inventory Server. The assistant cannot change anything. An answer with no lookup behind it is marked unverified.</div>
+                        </div>
+                    </div>
+                </section>
+
                 <section id="view-system" class="app-view">
                     <div class="system-layout">
                         <div class="panel">
@@ -757,6 +785,109 @@
                                     </tbody>
                                 </table>
                             </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- ======================================================== -->
+                <!-- 9. ASSET INVENTORY (machines, software, vulnerable software) -->
+                <!-- ======================================================== -->
+                <section id="view-inventory" class="app-view">
+                    <div id="inv-banner"></div>
+
+                    <div class="kpi-grid">
+                        <div class="kpi-card card-cyan">
+                            <div class="kpi-icon">🖥️</div>
+                            <div class="kpi-info">
+                                <span class="kpi-label">Machines</span>
+                                <span class="kpi-value" id="inv-kpi-machines">--</span>
+                            </div>
+                            <div class="kpi-sub" id="inv-kpi-online">Reporting to the inventory server</div>
+                        </div>
+                        <div class="kpi-card card-purple">
+                            <div class="kpi-icon">📦</div>
+                            <div class="kpi-info">
+                                <span class="kpi-label">Applications</span>
+                                <span class="kpi-value" id="inv-kpi-apps">--</span>
+                            </div>
+                            <div class="kpi-sub">Unique installed software</div>
+                        </div>
+                        <div class="kpi-card card-amber">
+                            <div class="kpi-icon">🌐</div>
+                            <div class="kpi-info">
+                                <span class="kpi-label">Exposed Ports</span>
+                                <span class="kpi-value" id="inv-kpi-ports">--</span>
+                            </div>
+                            <div class="kpi-sub">Listening on a non-loopback address</div>
+                        </div>
+                        <div class="kpi-card card-crimson">
+                            <div class="kpi-icon">🚨</div>
+                            <div class="kpi-info">
+                                <span class="kpi-label">Vulnerable Software</span>
+                                <span class="kpi-value" id="inv-kpi-vuln">--</span>
+                            </div>
+                            <div class="kpi-sub" id="inv-kpi-vuln-sub">Installed version inside an affected range</div>
+                        </div>
+                        <div class="kpi-card card-crimson">
+                            <div class="kpi-icon">🔥</div>
+                            <div class="kpi-info">
+                                <span class="kpi-label">CISA KEV</span>
+                                <span class="kpi-value" id="inv-kpi-kev">--</span>
+                            </div>
+                            <div class="kpi-sub">Known exploited in the wild</div>
+                        </div>
+                        <div class="kpi-card card-amber">
+                            <div class="kpi-icon">⚡</div>
+                            <div class="kpi-info">
+                                <span class="kpi-label">Public Exploit</span>
+                                <span class="kpi-value" id="inv-kpi-exploit">--</span>
+                            </div>
+                            <div class="kpi-sub">Exploit code is published</div>
+                        </div>
+                    </div>
+
+                    <div class="panel" style="margin-top: 16px;">
+                        <div class="panel-header">
+                            <div>
+                                <h3>🖥️ Asset Inventory &amp; Vulnerable Software</h3>
+                                <p style="font-size: 12px; color: var(--text-muted); margin: 4px 0 0;">
+                                    What is installed on each machine, matched against the CVEs in this database. Click a CVE to open its dossier.
+                                </p>
+                            </div>
+                            <div style="display: flex; gap: 8px; align-items: center;">
+                                <span id="inv-scan-state" style="font-size: 11px; color: var(--text-muted);"></span>
+                                <button class="btn btn-primary btn-sm" id="inv-scan-btn" onclick="invScan()">🔄 Scan now</button>
+                                <a class="btn btn-outline btn-sm" id="inv-open-link" href="#" target="_blank" rel="noopener" style="text-decoration: none; display: none;">Open inventory dashboard ↗</a>
+                            </div>
+                        </div>
+                        <div class="panel-body">
+                            <div class="inv-tabs">
+                                <button class="inv-tab active" data-tab="findings" onclick="invSetTab('findings')">🚨 Vulnerable Software</button>
+                                <button class="inv-tab" data-tab="hosts" onclick="invSetTab('hosts')">🗺️ Host → Assets</button>
+                                <button class="inv-tab" data-tab="machines" onclick="invSetTab('machines')">🖥️ Machines</button>
+                                <button class="inv-tab" data-tab="software" onclick="invSetTab('software')">📦 Software</button>
+                            </div>
+                            <div class="filter-group" style="margin-bottom: 14px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+                                <input type="text" id="inv-search" class="cyber-input" placeholder="Filter by CVE, software, machine..." oninput="invOnSearch()" style="min-width: 280px;">
+                                <select id="inv-status" class="cyber-select" onchange="invOnFilter()">
+                                    <option value="actionable">Need action</option>
+                                    <option value="vulnerable">Vulnerable only</option>
+                                    <option value="review">Needs review only</option>
+                                    <option value="ruled_out">Ruled out</option>
+                                    <option value="all">Everything</option>
+                                </select>
+                                <label id="inv-kev-label" style="font-size: 12px; color: var(--text-secondary); display: flex; align-items: center; gap: 6px;">
+                                    <input type="checkbox" id="inv-kev" onchange="invOnFilter()"> CISA KEV only
+                                </label>
+                                <span id="inv-machine-chip"></span>
+                            </div>
+                            <div class="table-container">
+                                <table class="cyber-table">
+                                    <thead id="inv-thead"></thead>
+                                    <tbody id="inv-tbody"><tr><td class="text-center">Loading inventory...</td></tr></tbody>
+                                </table>
+                            </div>
+                            <p id="inv-note" style="font-size: 11px; color: var(--text-muted); margin: 10px 0 0;"></p>
                         </div>
                     </div>
                 </section>
@@ -951,5 +1082,7 @@
     <!-- CHART.JS FOR OSINT RADAR VISUAL ANALYTICS -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script src="/static/app.js?v=2.9"></script>
+    <script src="/static/inventory.js?v=1.2"></script>
+    <script src="/static/ai_assistant.js?v=1.0"></script>
 </body>
 </html>

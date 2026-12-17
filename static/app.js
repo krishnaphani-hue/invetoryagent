@@ -93,6 +93,8 @@ function navigateTo(viewName) {
         'iot-ot': 'Critical Infrastructure & IoT / OT Watch',
         reports: 'Intelligence Reports & Codebase Dossier',
         assets: 'Internal Owned Assets Inventory & Threat Correlation Target',
+        inventory: 'Asset Inventory & Vulnerable Software (from the Asset Inventory Server)',
+        ai: 'AI Assistant (agents + RAG over the Asset Inventory)',
         system: 'System Gateway & Multi-Provider AI Health'
     };
     const titleEl = document.getElementById('current-view-title');
@@ -105,6 +107,8 @@ function navigateTo(viewName) {
     else if (viewName === 'iot-ot') loadIotData();
     else if (viewName === 'reports') loadReportsView();
     else if (viewName === 'assets') loadAssetsView();
+    else if (viewName === 'inventory') loadInventoryView();
+    else if (viewName === 'ai') loadAiAssistant();
     else if (viewName === 'system') loadSystemInfo();
 }
 

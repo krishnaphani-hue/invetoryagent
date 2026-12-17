@@ -44,6 +44,12 @@ def get_openrouter_keys(): return _parse_keys("OPENROUTER_API_KEY")
 def get_gemini_keys(): return _parse_keys("GEMINI_API_KEYS")
 def get_mistral_keys(): return _parse_keys("MISTRAL_API_KEYS")
 def get_ollama_url(): return os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1").strip()
+def get_ollama_model(): return os.getenv("OLLAMA_MODEL", "llama3.2").strip() or "llama3.2"
+def get_ollama_timeout():
+    try: return float(os.getenv("OLLAMA_TIMEOUT", "12"))
+    except ValueError: return 12.0
+# LLM_LOCAL_FIRST=1: try the local Ollama model before any hosted provider (hosted ones become the fallback).
+def local_first(): return os.getenv("LLM_LOCAL_FIRST", "").strip().lower() in ("1", "true", "yes", "on")
 
 # --- MODEL POOLS ---
 GROQ_MODELS = [
@@ -151,6 +157,29 @@ def _record_telemetry(provider: str, success: bool, latency: float, model: str):
             t["failures"] += 1
 
 
+def _call_ollama(messages, max_tokens, temperature):
+    """One request to the local Ollama model (OLLAMA_BASE_URL / OLLAMA_MODEL). Returns (reply, label) or (None, None)."""
+    model = get_ollama_model()
+    try:
+        t_start = time.time()
+        client = OpenAI(base_url=get_ollama_url(), api_key="ollama", timeout=get_ollama_timeout())
+        response = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=temperature
+        )
+        latency = time.time() - t_start
+        raw_content = response.choices[0].message.content if response.choices and response.choices[0].message else ""
+        reply = (raw_content or "").strip()
+        if reply:
+            _record_telemetry("ollama", True, latency, model)
+            return reply, f"Local Ollama ({model})"
+    except Exception:
+        pass
+    return None, None
+
+
 def _call_llm_chat(messages, max_tokens=1000, temperature=0.1, custom_models=None):
     """
     Multi-Provider Free LLM Execution Engine:
@@ -161,7 +190,13 @@ def _call_llm_chat(messages, max_tokens=1000, temperature=0.1, custom_models=Non
     4. Google Gemini AI Studio (gemini-2.5-flash, gemini-pro)
     5. Mistral AI (codestral, mistral-small)
     6. Local Ollama (100% offline fallback)
+    With LLM_LOCAL_FIRST=1 the local Ollama model is tried first and the hosted providers are the fallback.
     """
+    if local_first():
+        reply, label = _call_ollama(messages, max_tokens, temperature)
+        if reply:
+            return reply, label
+
     providers_order = [
         ("groq", get_groq_keys(), "https://api.groq.com/openai/v1", GROQ_MODELS, 12.0),
         ("gemini", get_gemini_keys(), "https://generativelanguage.googleapis.com/v1beta/openai/", GEMINI_MODELS, 18.0),
@@ -232,25 +267,11 @@ def _call_llm_chat(messages, max_tokens=1000, temperature=0.1, custom_models=Non
                     time.sleep(0.2)
                     continue
 
-    # Provider 6: Local Ollama (Offline Fallback)
-    ollama_url = get_ollama_url()
-    try:
-        t_start = time.time()
-        client = OpenAI(base_url=ollama_url, api_key="ollama", timeout=12.0)
-        response = client.chat.completions.create(
-            model="llama3.2",
-            messages=messages,
-            max_tokens=max_tokens,
-            temperature=temperature
-        )
-        latency = time.time() - t_start
-        raw_content = response.choices[0].message.content if response.choices and response.choices[0].message else ""
-        reply = (raw_content or "").strip()
+    # Provider 6: Local Ollama (Offline Fallback; already tried first when LLM_LOCAL_FIRST is on)
+    if not local_first():
+        reply, label = _call_ollama(messages, max_tokens, temperature)
         if reply:
-            _record_telemetry("ollama", True, latency, "llama3.2")
-            return reply, "Local Ollama (llama3.2)"
-    except Exception:
-        pass
+            return reply, label
 
     logger.error("CRITICAL: All configured LLM providers exhausted after full cascade.")
     api_logger.error("CRITICAL: All configured LLM providers exhausted after full cascade.")

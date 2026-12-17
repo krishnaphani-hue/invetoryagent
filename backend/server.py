@@ -23,6 +23,8 @@ ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
+from backend import risk_score  # noqa: E402
+
 import warnings
 try:
     from bs4 import XMLParsedAsHTMLWarning, MarkupResemblesLocatorWarning
@@ -32,9 +34,9 @@ except ImportError:
     pass
 
 try:
-    from backend import db_manager, collect, iot_ot_cve, exploit_finder, osint_hunter, report, ioc_engine, llm, enrich_engine, vuln_version_finder, scraper
+    from backend import db_manager, collect, iot_ot_cve, exploit_finder, osint_hunter, report, ioc_engine, llm, enrich_engine, vuln_version_finder, scraper, inventory_bridge
 except ImportError:
-    from . import db_manager, collect, iot_ot_cve, exploit_finder, osint_hunter, report, ioc_engine, llm, enrich_engine, vuln_version_finder, scraper
+    from . import db_manager, collect, iot_ot_cve, exploit_finder, osint_hunter, report, ioc_engine, llm, enrich_engine, vuln_version_finder, scraper, inventory_bridge
 
 STATIC_DIR = os.path.join(ROOT_DIR, "static")
 LOGS_DIR = os.path.join(ROOT_DIR, "logs")
@@ -55,6 +57,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Asset Inventory tab (optional; active only when INVENTORY_URL is set)
+app.include_router(inventory_bridge.router)
+
 
 @app.middleware("http")
 async def add_no_cache_header(request: Request, call_next):
@@ -700,7 +706,7 @@ def list_cves(
         LIMIT ? OFFSET ?
     """
     cursor.execute(data_query, tuple(params + [limit, offset]))
-    items = [dict(row) for row in cursor.fetchall()]
+    items = [risk_score.enrich(dict(row)) for row in cursor.fetchall()]
 
     conn.close()
     return {
@@ -724,7 +730,7 @@ def get_cve_detail(cve_id: str):
         conn.close()
         raise HTTPException(status_code=404, detail=f"CVE {cve_id} not found in local database.")
 
-    main_data = dict(main_row)
+    main_data = risk_score.enrich(dict(main_row))
 
     cursor.execute("SELECT * FROM cve_analysis WHERE cve_id = ?", (cve_id,))
     analysis_row = cursor.fetchone()
