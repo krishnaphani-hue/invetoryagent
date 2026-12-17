@@ -14,10 +14,7 @@ import HistoryIcon from '@mui/icons-material/HistoryOutlined'
 import UploadIcon from '@mui/icons-material/UploadFileOutlined'
 import AddMachineIcon from '@mui/icons-material/AddToQueueOutlined'
 import SearchIcon from '@mui/icons-material/Search'
-import TravelExploreIcon from '@mui/icons-material/TravelExploreOutlined'
 import RadarIcon from '@mui/icons-material/RadarOutlined'
-import PodcastsIcon from '@mui/icons-material/PodcastsOutlined'
-import FactoryIcon from '@mui/icons-material/FactoryOutlined'
 import ArticleIcon from '@mui/icons-material/ArticleOutlined'
 import ShieldMoon2Icon from '@mui/icons-material/PublicOutlined'
 import HubIcon from '@mui/icons-material/HubOutlined'
@@ -54,10 +51,6 @@ const GROUPS: { heading: string; items: NavItem[] }[] = [
   { heading: 'Threat Intelligence', items: [
     { to: '/', label: 'Hunter Dashboard', title: 'Executive Threat Hunter Dashboard', icon: <DashboardIcon /> },
     { to: '/ati', label: 'ATI Command Center', title: 'ATI Command Center (embedded)', icon: <ShieldMoon2Icon /> },
-    { to: '/cves', label: 'CVE Explorer', title: 'CVE Explorer', icon: <TravelExploreIcon /> },
-    { to: '/hunt', label: 'Hunt Launcher', title: 'Hunt Launcher: threat-intelligence crew', icon: <RadarIcon /> },
-    { to: '/osint', label: 'OSINT Radar', title: 'OSINT Radar', icon: <PodcastsIcon /> },
-    { to: '/iot-ot', label: 'IoT / OT Watch', title: 'IoT / OT Watch', icon: <FactoryIcon /> },
     { to: '/vulnerabilities', label: 'Vulnerable Software', title: 'Vulnerable Software on Your Machines', icon: <SecurityIcon /> },
     { to: '/remediation', label: 'Remediation', title: 'Remediation Tracking', icon: <ShieldIcon /> },
     { to: '/reports', label: 'Reports & Export', title: 'Reports & Export', icon: <ArticleIcon /> },

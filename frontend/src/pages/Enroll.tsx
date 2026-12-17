@@ -92,7 +92,7 @@ export default function Enroll() {
   const origin = window.location.origin
   const command =
     `iwr -UseBasicParsing ${origin}/api/v1/enroll/bootstrap.ps1 -OutFile bootstrap.ps1\n` +
-    `powershell -ExecutionPolicy Bypass -File .\\bootstrap.ps1`
+    `powershell -ExecutionPolicy Bypass -File .\\bootstrap.ps1 -Install`
   const unixCommand =
     `curl -fsSO ${origin}/api/v1/enroll/bootstrap.sh
 ` +
